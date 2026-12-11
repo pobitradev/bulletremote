@@ -14,6 +14,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 from datetime import datetime
@@ -69,16 +70,28 @@ def is_newer(remote, local):
     return _version_tuple(remote) > _version_tuple(local)
 
 
+def _no_cache_headers():
+    return {"User-Agent": USER_AGENT,
+            "Cache-Control": "no-cache", "Pragma": "no-cache"}
+
+
 def check_remote_version(timeout=15):
-    """Return the VERSION string on GitHub main. Raises on network failure."""
-    req = urllib.request.Request(VERSION_URL, headers={"User-Agent": USER_AGENT})
+    """Return the VERSION string on GitHub main. Raises on network failure.
+
+    Cache-bypass (v2.9): raw.githubusercontent.com caches for ~5 min,
+    which made the bot say "already latest" right after a push. A
+    timestamp query + no-cache headers fetch the fresh file.
+    """
+    url = f"{VERSION_URL}?t={int(time.time())}"
+    req = urllib.request.Request(url, headers=_no_cache_headers())
     with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
         return resp.read().decode("utf-8", errors="replace").strip()
 
 
 def _download_zip(dest_path, timeout=120, progress_cb=None):
     """Chunked download; progress_cb(percent_or_None, done_bytes, total)."""
-    req = urllib.request.Request(ZIP_URL, headers={"User-Agent": USER_AGENT})
+    url = f"{ZIP_URL}?t={int(time.time())}"
+    req = urllib.request.Request(url, headers=_no_cache_headers())
     with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp, \
             open(dest_path, "wb") as out:
         total = int(resp.headers.get("Content-Length") or 0)

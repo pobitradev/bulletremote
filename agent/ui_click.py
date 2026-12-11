@@ -2,22 +2,22 @@
 
 Lists clickable elements in the foreground window, grouped
 (Buttons / Links / Fields / Items), with the window title, clean
-numbered names, refresh and search-by-typing. Uses pywinauto
-(UI Automation); deps.py auto-installs it if missing.
+numbered names, refresh and search-by-typing. Uses direct UI
+Automation via comtypes (agent/uia.py); deps.py auto-installs
+comtypes if missing.
 """
-try:
-    from pywinauto import Desktop
-    HAS_PYWINAUTO = True
-except Exception:
-    Desktop = None
-    HAS_PYWINAUTO = False
+from . import input_control, uia, window_control
 
-# Last listed elements: [{name, group, element}], index = button index.
+HAS_UIA = uia.HAS_UIA
+
+# Last listed elements: [{name, name_raw, type, group, rect, center,
+#                         is_field, runtime_id, hwnd}]
 _cache = []
 _window_title = ""
 
 _GROUPS = [
-    ("🔘 Buttons", ("Button", "MenuItem", "TabItem", "CheckBox", "RadioButton")),
+    ("🔘 Buttons", ("Button", "MenuItem", "TabItem", "CheckBox",
+                    "RadioButton", "SplitButton")),
     ("🔗 Links", ("Hyperlink",)),
     ("⌨️ Fields", ("Edit", "ComboBox")),
     ("📋 Items", ("ListItem", "TreeItem")),
@@ -36,36 +36,42 @@ def list_clickable(limit=30):
     groups: [(group_label, [(cache_index, clean_name), ...]), ...]
     """
     global _cache, _window_title
-    if not HAS_PYWINAUTO:
-        return [], "", "pywinauto is not installed yet."
+    if not uia.HAS_UIA:
+        return [], "", "comtypes is not installed yet."
     try:
-        win = Desktop(backend="uia").window(active_only=True)
-        try:
-            _window_title = (win.window_text() or "").strip()
-        except Exception:
-            _window_title = ""
+        hwnd = int(window_control.foreground_hwnd() or 0)
+        _window_title = (window_control.foreground_title() or "").strip()
         items, seen = [], set()
-        for el in win.descendants():
-            try:
-                info = el.element_info
-                group = _TYPE_TO_GROUP.get(info.control_type)
+        with uia._Session() as session:
+            win_el = session.element_from_hwnd(hwnd) if hwnd else None
+            if win_el is None:
+                win_el = session.uia.GetRootElement()
+            for el in session.find_clickable(win_el, limit=limit * 8):
+                data = uia.element_data(el)
+                if data is None:
+                    continue
+                group = _TYPE_TO_GROUP.get(data["type"])
                 if not group:
                     continue
-                name = _clean(info.name or "")
+                name = _clean(data["name_raw"])
                 if not name:
                     continue
-                rect = info.rectangle
-                if rect.width() <= 0 or rect.height() <= 0:
+                left, top, right, bottom = data["rect"]
+                if right - left <= 0 or bottom - top <= 0:
                     continue
                 key = (group, name.lower())
                 if key in seen:
                     continue
                 seen.add(key)
-                items.append({"name": name, "group": group, "element": el})
+                items.append({
+                    "name": name, "name_raw": data["name_raw"],
+                    "type": data["type"], "group": group,
+                    "rect": data["rect"], "center": data["center"],
+                    "is_field": data["is_field"],
+                    "runtime_id": data["runtime_id"], "hwnd": hwnd,
+                })
                 if len(items) >= limit:
                     break
-            except Exception:
-                continue
         _cache = items
         if not items:
             return [], _window_title, (
@@ -111,9 +117,10 @@ def click_named(index):
     """Click element from the last list_clickable() call."""
     if index < 0 or index >= len(_cache):
         raise IndexError("That element list is old. Open Click by Name again.")
-    el = _cache[index]["element"]
-    try:
-        el.click_input()
-    except Exception:
-        el.invoke()
-    return _cache[index]["name"]
+    item = _cache[index]
+    if uia.invoke_item(item) and not item["is_field"]:
+        return item["name"]
+    cx, cy = item["center"]
+    input_control.move_to(cx, cy)
+    input_control.click("left", 1)
+    return item["name"]

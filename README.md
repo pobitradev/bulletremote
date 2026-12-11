@@ -1,5 +1,5 @@
-# BulletRemote v2.8 — Telegram দিয়ে PC Control
-- **🔧 DLL fix (v2.8)** — "DLL load failed win32ui" ঠিক করা হয়েছে: vendor-এর DLL folder (pywin32_system32) Windows-কে চিনিয়ে দেওয়া হয়, pywin32 + comtypes আলাদাভাবে install হয়
+# BulletRemote v2.9 — Telegram দিয়ে PC Control
+- **🎯 Smart Scan fix (v2.9)** — DLL সমস্যার মূল কারণটাই বাদ: এখন Windows-এর নিজস্ব UI Automation (comtypes) দিয়ে scan হয়, আলাদা DLL লাগে না। Update check-ও এখন cache এড়িয়ে সঙ্গে সঙ্গে নতুন version দেখবে
 - **📦 Vendor folder fix (v2.7)** — package এখন project folder-এর ভেতরে `vendor/`-এ install হবে, তাই "installed but cannot import" আর হবে না; update-এ vendor folder মুছবে না
 - **🎯 Full-Screen Smart Scan (v2.6)** — শুধু front window না, পুরো screen scan: সব খোলা window, popup/dialog (যেমন Chrome-এর "Restore pages?" bubble আর তার ✖ cross), notification আর taskbar-ও নম্বর পাবে। Foreground + popup সবার আগে, একবারে সর্বোচ্চ 96টা; অন্য window-র নম্বর চাপলে সেই window সামনে এসে click হবে
 - **🧼 Aggressive chat cleanup (v2.6)** — bot-এর পুরনো message আর তোমার command/text message কাজ শেষে নিজে মুছে যাবে; প্রতি ~3 মিনিটে periodic cleanup-এ থাকবে শুধু live card + সর্বশেষ result। Settings-এ **Auto-clean chat ON/OFF** toggle (default ON); 48 ঘণ্টার বেশি পুরনো message Telegram মুছতে দেয় না
@@ -10,11 +10,11 @@
 
 - **🎯 Smart Scan (v2.4)** — phone-এর মতো touch navigation: button চাপলেই পুরো page scan হয়ে clickable জায়গাগুলোতে নম্বর বসবে (🟡 button/link, 🔵 text field), নিচে সেই নম্বরের button — নম্বর চাপলেই ওই জায়গায় click, তারপর নিজে থেকে আবার scan। Field-এ tap করলে Type Text আসবে বড় Enter-সহ। একবারে 24টা, বেশি হলে More button
 
-- **📦 Package fix (v2.5)** — pywinauto ইত্যাদি install না হলে agent নিজে ঠিকভাবে install করবে (progress + fail হলে আসল কারণ Telegram-এ), Settings-এ **Fix / Install Packages** button; Smart Scan/Click by Name-এ package না থাকলে install হয়ে নিজে থেকেই চলবে
+- **📦 Package fix (v2.5)** — comtypes ইত্যাদি install না হলে agent নিজে ঠিকভাবে install করবে (progress + fail হলে আসল কারণ Telegram-এ), Settings-এ **Fix / Install Packages** button; Smart Scan/Click by Name-এ package না থাকলে install হয়ে নিজে থেকেই চলবে
 
 ## যা যা পারবে
 - **🪟 Windows menu (v2.2)** — খোলা window-র list, নাম চাপলেই সামনে আসবে; front window-র জন্য Minimize / Maximize / Close button (কোণার button-এর মতোই), Show Desktop, Task View; live card-এ front window-র নামও দেখা যাবে
-- **📦 Auto-install (v2.2)** — কোনো package (pywinauto ইত্যাদি) missing থাকলে agent নিজে install করে Telegram-এ জানাবে; হাতে pip চালাতে হবে না
+- **📦 Auto-install (v2.2)** — কোনো package (comtypes ইত্যাদি) missing থাকলে agent নিজে install করে Telegram-এ জানাবে; হাতে pip চালাতে হবে না
 - **👆 Click by Name আরও পরিষ্কার (v2.2)** — Buttons/Links/Fields group, window-র নাম, refresh, নামের অংশ লিখে search
 - **🧭 Navigate (v2.2)** — এক tap-এ পুরো path: Chrome + address bar ready, Downloads/Desktop/Documents, browser tab control (new/close/next/prev), Explorer back/up/address
 - **Live Control Card** — একটাই card: উপরে সবসময় live screen (প্রতি ৪ সেকেন্ডে refresh, Settings থেকে ৩-১০s), নিচে control button; menu বদলালেও screen হারায় না
@@ -82,5 +82,5 @@ You are always in control of the agent. Nothing runs that you cannot see or stop
 ## v2.1 — Freeze fix + D-Pad + cursor marker
 - Scripts run in background: menus/live screen never freeze; Scripts → Running Scripts → Stop.
 - Red cursor marker drawn on every screenshot.
-- D-Pad navigation (controller cross), fine mouse nudge, Click by Name (pywinauto).
+- D-Pad navigation (controller cross), fine mouse nudge, Click by Name (UI Automation).
 - Shutdown icon fixed; Type Text shows step-by-step instructions.

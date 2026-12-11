@@ -1,38 +1,26 @@
 """Smart Scan: touch-like navigation with numbered markers.
 
-v2.6 FULL-SCREEN scan: every visible top-level window is scanned via
-pywinauto/UIA - the foreground window, popups/dialogs/notifications
-(e.g. Chrome's "Restore pages?" bubble with its cross), other open
-windows and the taskbar. Elements are merged, deduped by rect+name,
-and prioritized foreground + popups first, so page 1 holds what the
-user most likely wants to tap. The screenshot gets a numbered badge
-on each element and the card shows matching number buttons below:
-tap a number = tap that spot on the PC (its window is brought to the
-front first if needed), then the screen is re-scanned automatically.
-Like touching a phone screen.
+FULL-SCREEN scan via direct UI Automation (agent/uia.py, comtypes):
+every visible top-level window - foreground, popups/dialogs/
+notifications (e.g. Chrome's "Restore pages?" bubble with its
+cross), other open windows and the taskbar. Elements are merged,
+deduped by rect+name, prioritized foreground + popups first. The
+screenshot gets a numbered badge on each element and the card shows
+matching number buttons below: tap a number = tap that spot on the
+PC (its window is brought to the front first if needed), then the
+screen is re-scanned automatically. Like touching a phone screen.
 
-deps.py auto-installs pywinauto if missing.
+deps.py auto-installs comtypes if missing.
 """
 import time
 
-from . import input_control, window_control
+from . import input_control, uia, window_control
 
-try:
-    from pywinauto import Desktop
-    HAS_PYWINAUTO = True
-except Exception:
-    Desktop = None
-    HAS_PYWINAUTO = False
+HAS_UIA = uia.HAS_UIA
 
 PAGE_SIZE = 24          # elements (markers) per scan page
 _MAX_TOTAL = PAGE_SIZE * 4   # 96 across all windows
 
-_CLICKABLE = {
-    "Button", "Hyperlink", "Edit", "ComboBox", "CheckBox",
-    "RadioButton", "MenuItem", "TabItem", "ListItem", "TreeItem",
-    "SplitButton",
-}
-_FIELD_TYPES = {"Edit", "ComboBox"}
 # Fallback names for unnamed-but-clickable elements (e.g. icon buttons).
 _TYPE_NAMES = {
     "Button": "Button", "Hyperlink": "Link", "Edit": "Text field",
@@ -51,8 +39,8 @@ _CAP_POPUP = 32
 _CAP_OTHER = 16
 _CAP_SHELL = 24
 
-# Last scan: [{name, type, rect, center, is_field, element,
-#              hwnd, window_title, priority}]
+# Last scan: [{name, name_raw, type, rect, center, is_field,
+#              runtime_id, hwnd, window_title, priority}]
 _cache = []
 _window_title = ""
 
@@ -68,121 +56,57 @@ def _window_priority(win, fg_hwnd, screen_w, screen_h):
     Returns (priority, hwnd, title, cap) or None to skip the window
     (minimized / off-screen / invisible).
     """
-    try:
-        info = win.element_info
-        hwnd = int(info.handle or 0)
-        title = _clean(win.window_text(), 60)
-        cls = info.class_name or ""
-        rect = info.rectangle
-        left, top = int(rect.left), int(rect.top)
-        right, bottom = int(rect.right), int(rect.bottom)
-    except Exception:
-        return None
+    left, top, right, bottom = win["rect"]
     # Minimized windows sit far off-screen; skip anything not visible.
     if right <= 0 or bottom <= 0 or left >= screen_w or top >= screen_h:
         return None
     if right - left <= 2 or bottom - top <= 2:
         return None
-    try:
-        if not win.is_visible():
-            return None
-    except Exception:
-        pass
+    hwnd, title, cls = win["hwnd"], _clean(win["title"], 60), \
+        win["class_name"]
     if hwnd and hwnd == fg_hwnd:
         return 0, hwnd, title, _CAP_FOREGROUND
     if cls in _SHELL_CLASSES:
         return 3, hwnd, title or "Taskbar", _CAP_SHELL
-    # Popup/dialog heuristic: dialog class, or a window much smaller
-    # than the screen that is not a normal app window title-wise.
+    # Popup/dialog heuristic: dialog class, or a small window.
     small = (right - left) < screen_w * 0.6 and \
         (bottom - top) < screen_h * 0.6
-    if cls == "#32770" or (small and info.control_type == "Window"):
+    if cls == "#32770" or small:
         return 1, hwnd, title, _CAP_POPUP
     return 2, hwnd, title, _CAP_OTHER
 
 
-def _top_level_windows(desktop):
-    """All visible top-level windows + taskbar, best effort."""
-    wins = []
-    try:
-        wins = list(desktop.windows())
-    except Exception:
-        wins = []
-    # Taskbar/tray are not always in windows(); add explicitly.
-    seen_hwnds = set()
-    for w in wins:
-        try:
-            seen_hwnds.add(int(w.element_info.handle or 0))
-        except Exception:
-            pass
-    for cls in ("Shell_TrayWnd", "NotifyIconOverflowWindow"):
-        try:
-            w = desktop.window(class_name=cls)
-            hwnd = int(w.element_info.handle or 0)
-            if hwnd and hwnd not in seen_hwnds:
-                wins.append(w)
-                seen_hwnds.add(hwnd)
-        except Exception:
-            pass
-    if not wins:  # fallback: at least the foreground window
-        try:
-            wins = [desktop.window(active_only=True)]
-        except Exception:
-            wins = []
-    return wins
-
-
-def _scan_window(win, priority, hwnd, title, cap, screen_w, screen_h,
-                 seen):
+def _scan_window(session, win_el, priority, hwnd, title, cap,
+                 screen_w, screen_h, seen):
     items = []
-    try:
-        descendants = win.descendants()
-    except Exception:
-        return items
-    for el in descendants:
+    for el in session.find_clickable(win_el, limit=cap * 8):
         if len(items) >= cap:
             break
-        try:
-            info = el.element_info
-            ctype = info.control_type
-            if ctype not in _CLICKABLE:
-                continue
-            rect = info.rectangle
-            left, top = int(rect.left), int(rect.top)
-            right, bottom = int(rect.right), int(rect.bottom)
-            width, height = right - left, bottom - top
-            if width <= 2 or height <= 2:
-                continue
-            if width > screen_w or height > screen_h:
-                continue  # full-window container, not a tap target
-            cx, cy = (left + right) // 2, (top + bottom) // 2
-            if not (0 <= cx < screen_w and 0 <= cy < screen_h):
-                continue  # off-screen (scrolled away / other monitor)
-            if getattr(info, "is_offscreen", False):
-                continue
-            try:
-                if not el.is_visible():
-                    continue
-            except Exception:
-                pass
-            name = _clean(info.name) or _TYPE_NAMES.get(ctype, ctype)
-            key = (name.lower(), left // 4, top // 4,
-                   right // 4, bottom // 4)
-            if key in seen:
-                continue
-            seen.add(key)
-            items.append({
-                "name": name, "type": ctype,
-                "rect": (left, top, right, bottom),
-                "center": (cx, cy),
-                "is_field": ctype in _FIELD_TYPES,
-                "element": el,
-                "hwnd": hwnd,
-                "window_title": title,
-                "priority": priority,
-            })
-        except Exception:
+        data = uia.element_data(el)
+        if data is None:
             continue
+        left, top, right, bottom = data["rect"]
+        width, height = right - left, bottom - top
+        if width <= 2 or height <= 2:
+            continue
+        if width > screen_w or height > screen_h:
+            continue  # full-window container, not a tap target
+        cx, cy = data["center"]
+        if not (0 <= cx < screen_w and 0 <= cy < screen_h):
+            continue  # off-screen (scrolled away / other monitor)
+        name = _clean(data["name_raw"]) or \
+            _TYPE_NAMES.get(data["type"], data["type"])
+        key = (name.lower(), left // 4, top // 4, right // 4, bottom // 4)
+        if key in seen:
+            continue
+        seen.add(key)
+        items.append({
+            "name": name, "name_raw": data["name_raw"],
+            "type": data["type"], "rect": data["rect"],
+            "center": data["center"], "is_field": data["is_field"],
+            "runtime_id": data["runtime_id"], "hwnd": hwnd,
+            "window_title": title, "priority": priority,
+        })
     return items
 
 
@@ -194,35 +118,40 @@ def scan():
     and popups first, caps at 96. Reading order within each priority.
     """
     global _cache, _window_title
-    if not HAS_PYWINAUTO:
-        return [], "", "pywinauto is not installed yet."
+    if not uia.HAS_UIA:
+        return [], "", "comtypes is not installed yet."
     try:
-        desktop = Desktop(backend="uia")
         screen_w, screen_h = input_control.screen_size()
         try:
             fg_hwnd = int(window_control.foreground_hwnd() or 0)
         except Exception:
             fg_hwnd = 0
-        ranked = []
-        for win in _top_level_windows(desktop):
-            meta = _window_priority(win, fg_hwnd, screen_w, screen_h)
-            if meta is not None:
-                ranked.append((meta[0], win, meta[1], meta[2], meta[3]))
-        ranked.sort(key=lambda r: r[0])
-        items, seen, scanned = [], set(), 0
-        for priority, win, hwnd, title, cap in ranked:
-            found = _scan_window(win, priority, hwnd, title, cap,
-                                 screen_w, screen_h, seen)
-            if found:
-                scanned += 1
-                items.extend(found)
-            if len(items) >= _MAX_TOTAL * 2:
-                break
+        items, seen, scanned, fg_title = [], set(), 0, ""
+        with uia._Session() as session:
+            ranked = []
+            for win_el in session.top_windows():
+                win = uia.window_data(win_el)
+                if win is None:
+                    continue
+                meta = _window_priority(win, fg_hwnd, screen_w, screen_h)
+                if meta is not None:
+                    ranked.append((meta[0], win_el, meta[1], meta[2],
+                                   meta[3]))
+            ranked.sort(key=lambda r: r[0])
+            fg_title = next((t for p, _w, _h, t, _c in ranked if p == 0),
+                            "")
+            for priority, win_el, hwnd, title, cap in ranked:
+                found = _scan_window(session, win_el, priority, hwnd,
+                                     title, cap, screen_w, screen_h, seen)
+                if found:
+                    scanned += 1
+                    items.extend(found)
+                if len(items) >= _MAX_TOTAL * 2:
+                    break
         # Foreground + popups first; reading order inside each group.
         items.sort(key=lambda it: (it["priority"],
                                    it["rect"][1] // 28, it["rect"][0]))
         _cache = items[:_MAX_TOTAL]
-        fg_title = next((t for p, _w, _h, t, _c in ranked if p == 0), "")
         _window_title = (f"Full screen · {scanned} window"
                          f"{'s' if scanned != 1 else ''}"
                          + (f" · front: {fg_title}" if fg_title else ""))
@@ -263,15 +192,13 @@ def click_cached(index):
     """Tap element from the last scan. Returns its dict.
 
     If the element belongs to a window that is not in front, that
-    window is brought to the front first. Fields get a real mouse
-    click so the cursor lands inside for typing; other elements try
-    the invoke pattern first, then click_input, then a plain mouse
-    click at the center.
+    window is brought to the front first. The element is re-found in
+    a fresh UIA session and invoked (fields get focus); if that
+    fails, a plain mouse click at the center is the fallback.
     """
     if index < 0 or index >= len(_cache):
         raise IndexError("That scan is old. Tap Smart Scan again.")
     item = _cache[index]
-    el = item["element"]
     cx, cy = item["center"]
     hwnd = item.get("hwnd") or 0
     if hwnd:
@@ -281,24 +208,10 @@ def click_cached(index):
                 time.sleep(0.4)
         except Exception:
             pass
-    if item["is_field"]:
-        try:
-            el.click_input()
-            return item
-        except Exception:
-            input_control.move_to(cx, cy)
-            input_control.click("left", 1)
-            return item
-    try:
-        el.invoke()
+    if uia.invoke_item(item) and not item["is_field"]:
         return item
-    except Exception:
-        pass
-    try:
-        el.click_input()
-        return item
-    except Exception:
-        pass
+    # Fields (and invoke failures): real mouse click so the cursor
+    # lands inside / on the spot.
     input_control.move_to(cx, cy)
     input_control.click("left", 1)
     return item

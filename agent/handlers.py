@@ -410,14 +410,14 @@ def register(app, cfg):
                          note=None):
         """Smart Scan: numbered markers on screen + matching buttons."""
         state = _cards.get(chat_id)
-        if not smart_scan.HAS_PYWINAUTO:
+        if not smart_scan.HAS_UIA:
             await _show(bot, chat_id,
                         "🎯 <b>Smart Scan</b>\n📦 Installing its package "
-                        "(pywinauto) automatically - progress below, "
+                        "(comtypes) automatically - progress below, "
                         "then the scan continues by itself...",
                         menus.main_card())
-            ok, result = await ensure_deps(bot, chat_id, only=["pywinauto"])
-            if not ok or not smart_scan.HAS_PYWINAUTO:
+            ok, result = await ensure_deps(bot, chat_id, only=["comtypes"])
+            if not ok or not smart_scan.HAS_UIA:
                 if state:
                     state["scan"] = False
                 await _show(bot, chat_id,
@@ -884,16 +884,16 @@ def register(app, cfg):
                 _post_action_refresh(bot, chat_id, delay=1)
 
             elif data == "click_name":
-                if not ui_click.HAS_PYWINAUTO:
+                if not ui_click.HAS_UIA:
                     await _show(bot, chat_id,
                                 "👆 <b>Click by Name</b>\n"
-                                "📦 Installing its package (pywinauto) "
+                                "📦 Installing its package (comtypes) "
                                 "automatically - progress below, then "
                                 "the list appears by itself...",
                                 menus.mouse_menu())
                     ok, result = await ensure_deps(
-                        bot, chat_id, only=["pywinauto"])
-                    if not ok or not ui_click.HAS_PYWINAUTO:
+                        bot, chat_id, only=["comtypes"])
+                    if not ok or not ui_click.HAS_UIA:
                         await _show(
                             bot, chat_id,
                             "👆 " + _deps_fail_text("Click by Name", result),

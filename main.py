@@ -1,4 +1,4 @@
-"""BulletRemote v2.8 - Telegram-controlled Windows PC remote agent.
+"""BulletRemote v2.9 - Telegram-controlled Windows PC remote agent.
 
 First run: console setup wizard (bot token + your Telegram user ID).
 After setup: runs quietly in background (use run-hidden.vbs / Startup).
@@ -12,36 +12,6 @@ _BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_BASE, "vendor"))
 sys.path.insert(0, _BASE)
 
-# v2.8: register vendor DLL folders (pywin32_system32 etc.) before
-# anything imports pywinauto/win32 - fixes "DLL load failed win32ui".
-def _register_dll_dirs():
-    vendor = os.path.join(_BASE, "vendor")
-    cands = [vendor, os.path.join(vendor, "pywin32_system32"),
-             os.path.join(vendor, "win32"),
-             os.path.join(vendor, "win32", "lib")]
-    try:
-        for root, dirs, files in os.walk(vendor):
-            if root[len(vendor):].count(os.sep) >= 2:
-                dirs[:] = []
-            if any(f.lower().endswith(".dll") for f in files):
-                cands.append(root)
-    except Exception:
-        pass
-    parts = os.environ.get("PATH", "").split(os.pathsep)
-    for d in cands:
-        if not os.path.isdir(d):
-            continue
-        if hasattr(os, "add_dll_directory"):
-            try:
-                os.add_dll_directory(d)
-            except Exception:
-                pass
-        if d not in parts:
-            parts.insert(0, d)
-    os.environ["PATH"] = os.pathsep.join(parts)
-
-
-_register_dll_dirs()
 
 from telegram import BotCommand
 from telegram.ext import Application
