@@ -29,6 +29,8 @@ _VK = {
     **{chr(c): c - 32 for c in range(ord("a"), ord("z") + 1)},
     **{str(d): 0x30 + d for d in range(10)},
     "f2": 0x71, "f5": 0x74, "plus": 0xBB, "minus": 0xBD, "f11": 0x7A,
+    "printscreen": 0x2C,
+    **{f"f{n}": 0x6F + n for n in range(1, 13)},
     "volumeup": 0xAF, "volumedown": 0xAE, "volumemute": 0xAD,
     "playpause": 0xB3, "nexttrack": 0xB0, "prevtrack": 0xB1,
 }
@@ -140,12 +142,21 @@ def move_to(x, y):
         _user32().SetCursorPos(int(x), int(y))
 
 
+def glide_to(x, y, speed="normal"):
+    """Smooth ease-in-out glide to an absolute point (v3.5)."""
+    pos = cursor_pos()
+    if pos is None:
+        move_to(x, y)
+        return
+    smooth_nudge(int(x) - pos[0], int(y) - pos[1], speed)
+
+
 def move_to_zone(col, row):
     """Move cursor to center of a 3x3 screen zone (col,row in 0..2)."""
     w, h = screen_size()
     x = int(w * (col + 0.5) / 3)
     y = int(h * (row + 0.5) / 3)
-    move_to(x, y)
+    glide_to(x, y)
     return x, y
 
 
@@ -216,9 +227,11 @@ def smooth_nudge(dx, dy, speed="normal"):
         nudge(dx, dy)
         return None
     x0, y0 = pos
-    total = _SPEED_SECONDS.get(speed, 0.25)
     dist = max(abs(dx), abs(dy))
-    steps = max(4, min(24, dist // 6))
+    # v3.5 smoother: duration grows gently with distance, more
+    # steps, so short nudges feel precise and long glides fluid.
+    total = _SPEED_SECONDS.get(speed, 0.25) * max(0.45, min(1.7, dist / 140))
+    steps = max(6, min(42, dist // 4))
     for i in range(1, steps + 1):
         t = i / steps
         ease = t * t * (3 - 2 * t)  # smoothstep

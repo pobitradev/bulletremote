@@ -1,4 +1,7 @@
-# BulletRemote v3.4 — Telegram দিয়ে PC Control
+# BulletRemote v3.5 — Telegram দিয়ে PC Control
+- **🔴 Variable Refresh Live (v3.5)** — screen still থাকলে refresh প্রায় zero (শুধু ~১০ সেকেন্ডে একটা heartbeat; Settings-এ 8/10/15s), click/cursor move/window open হলেই **সঙ্গে সঙ্গে** screenshot, নড়তে থাকলে continuous live কিন্তু সর্বোচ্চ ২.৫ সেকেন্ডে একবার edit (movie চললেও Telegram API block খাবে না)। নিচের clock-এর second আর network speed meter ignore করা হয় — ওগুলোর জন্য আর প্রতি ২ সেকেন্ডে screenshot আসবে না
+- **⚡ Shortcuts (v3.5)** — page আকারে ১০টা করে, সবচেয়ে বেশি ব্যবহারের আগে: Ctrl+V, Ctrl+C, Ctrl+Z, Win+V (clipboard), Ctrl+X/A/S, Alt+Tab, Win+D, Esc; Next page-এ Enter, Tab, Ctrl+F/T/W, Win+E/L, Alt+F4, Ctrl+Shift+Esc, PrtSc
+- **🧭 Menu সাজানো (v3.5)** — প্রথমে Smart Scan (নম্বর দিয়ে navigate), তারপর Type Text, তারপর Shortcuts/Mouse/D-Pad; System/hardware/network info More-এর ভেতরে। Mouse glide আরও smooth
 - **🎯 Smart Scan সম্পূর্ণ (v3.4)** — Desktop icon এখন Windows-এর নিজের ListView থেকে আসে, তাই **সব** icon/folder/file/app-এ নম্বর (ডানদিকের column-সহ, একটাও বাদ না)। নম্বর **হলুদ badge-এ কালো bold সংখ্যা**, icon-এর **পাশে** ছোট করে, তীরচিহ্ন দিয়ে — icon আর নাম পুরো দেখা যায়, ঢাকে না। Text field-এ নীল badge
 - **🖱️ Smart Mouse Pad (v3.4)** — ৮ দিকে gesture glide, একই দিকে বারবার চাপলে speed বাড়ে, step size (Fine 5 → Huge 300) + glide speed (Slow/Normal/Fast) বেছে রাখা যায়, Drag Lock, Repeat ×3/×5
 - **⏱ Live refresh Fast 2s (v3.4)** — সবচেয়ে দ্রুত নিরাপদ speed default; Settings থেকে Fast 2s / Normal 4s / Slow 8s বেছে রাখা যায়

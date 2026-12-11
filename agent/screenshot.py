@@ -1,10 +1,14 @@
 """Screenshot capture + compression (Pillow ImageGrab, Windows).
 
-capture_frame() also returns a hash of a tiny grayscale thumbnail, so
-the live card can skip editing the Telegram message when the screen
-has not visibly changed (saves rate-limit budget).
+v3.5 VARIABLE REFRESH: capture_frame() returns a masked signature of
+a tiny grayscale thumbnail. The bottom-right taskbar area (tray,
+clock seconds, network speed meter) is IGNORED - those change every
+second but Pobitra does not need them live. Tiny changes (blinking
+text cursor, anti-aliasing noise) are ignored too. Real movement -
+cursor, window, main screen area - counts as changed, so the live
+loop can check locally ~1x/sec and only spend a Telegram edit when
+something real happened (still screen = heartbeat only).
 """
-import hashlib
 import io
 
 from PIL import Image, ImageDraw, ImageFont, ImageGrab
@@ -17,10 +21,60 @@ def _grab_rgb():
     return img
 
 
-def frame_hash(img):
-    """Hash of a 64x36 grayscale thumbnail - stable for a static screen."""
-    thumb = img.resize((64, 36), Image.LANCZOS).convert("L")
-    return hashlib.md5(thumb.tobytes()).hexdigest()
+SIG_W, SIG_H = 128, 72
+
+
+def _ignore_rect(full_w, full_h):
+    """Screen area that never triggers a refresh (full-screen coords):
+    the right half of the taskbar strip - tray icons, clock with
+    seconds, network speed meter. Left taskbar icons still count."""
+    return (int(full_w * 0.52), max(0, full_h - 76), full_w, full_h)
+
+
+def frame_signature(img, full_size, box):
+    """Masked, quantized thumbnail signature (bytes) of a crop.
+
+    img is the cropped frame, box its rect in full-screen coords.
+    Cells whose centre falls in the ignore rect are zeroed, values
+    are quantized (>>2) so sub-visible noise cannot trigger edits.
+    """
+    thumb = img.resize((SIG_W, SIG_H), Image.BILINEAR).convert("L")
+    data = bytearray(v >> 2 for v in thumb.tobytes())
+    ix0, iy0, ix1, iy1 = _ignore_rect(*full_size)
+    bw, bh = box[2] - box[0], box[3] - box[1]
+    for cy in range(SIG_H):
+        fy = box[1] + (cy + 0.5) * bh / SIG_H
+        if not (iy0 <= fy < iy1):
+            continue
+        for cx in range(SIG_W):
+            fx = box[0] + (cx + 0.5) * bw / SIG_W
+            if ix0 <= fx < ix1:
+                data[cy * SIG_W + cx] = 0
+    return bytes(data)
+
+
+def _cursor_bucket(pos):
+    return (pos[0] // 12, pos[1] // 12) if pos else None
+
+
+def signatures_changed(old, new):
+    """True only for REAL change. old/new = (signature, cursor_bucket).
+
+    A cell counts when its quantized brightness moved >=4 (~16 gray
+    levels); the frame counts when >0.12% of cells moved (a window,
+    menu, page - not a blinking caret). Cursor moving ~12px+ counts
+    on its own: Pobitra navigates by watching the cursor.
+    """
+    if old is None or new is None:
+        return True
+    old_sig, old_cur = old
+    new_sig, new_cur = new
+    if old_cur != new_cur:
+        return True
+    if old_sig is None or new_sig is None or len(old_sig) != len(new_sig):
+        return True
+    moved = sum(1 for a, b in zip(old_sig, new_sig) if abs(a - b) >= 4)
+    return moved > max(8, len(new_sig) * 12 // 10000)
 
 
 def _cursor_pos():
@@ -70,24 +124,33 @@ def _crop_box(img, view, window_rect=None):
     return boxes.get(view, (0, 0, w, h))
 
 
-def capture_frame(max_width=1280, quality=70, view="full", window_rect=None):
-    """Return (jpeg_bytes, hash); view crops a zoom region, cursor marked
-    in cropped coordinates. Zoom crops keep higher quality (caller)."""
+def probe_signature(view="full", window_rect=None):
+    """Cheap local change check for the live loop: grab + signature
+    only, no JPEG encode, nothing sent to Telegram."""
     full = _grab_rgb()
     box = _crop_box(full, view, window_rect)
     img = full.crop(box) if box != (0, 0, full.width, full.height) else full
-    digest = hashlib.md5(
-        f"{frame_hash(img)}:{view}:{box}".encode()).hexdigest()
+    sig = frame_signature(img, (full.width, full.height), box)
+    return sig, _cursor_bucket(_cursor_pos())
+
+
+def capture_frame(max_width=1280, quality=70, view="full", window_rect=None):
+    """Return (jpeg_bytes, signature); view crops a zoom region, cursor
+    marked in cropped coordinates. Signature is taken BEFORE the
+    cursor marker is drawn, so it matches probe_signature()."""
+    full = _grab_rgb()
+    box = _crop_box(full, view, window_rect)
+    img = full.crop(box) if box != (0, 0, full.width, full.height) else full
+    sig = (frame_signature(img, (full.width, full.height), box),
+           _cursor_bucket(_cursor_pos()))
     scale = 1.0
     if img.width > max_width:
         scale = max_width / img.width
         img = img.resize((max_width, int(img.height * scale)), Image.LANCZOS)
-    pos = _draw_cursor(img, scale, offset=(box[0], box[1]))
-    if pos:  # cursor move alone must refresh the live card
-        digest = hashlib.md5(f"{digest}:{pos[0]//8}:{pos[1]//8}".encode()).hexdigest()
+    _draw_cursor(img, scale, offset=(box[0], box[1]))
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=int(quality), optimize=True)
-    return buf.getvalue(), digest
+    return buf.getvalue(), sig
 
 
 def capture_jpeg(max_width=1280, quality=70):

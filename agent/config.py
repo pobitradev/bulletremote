@@ -10,7 +10,7 @@ EXAMPLE_PATH = os.path.join(BASE_DIR, "config.example.json")
 DEFAULTS = {
     "screenshot_max_width": 1280,
     "screenshot_jpeg_quality": 70,
-    "live_interval_seconds": 2,  # Fast (v3.4 default)
+    "live_interval_seconds": 10,  # still-screen heartbeat (v3.5 variable refresh)
     "mouse_speed": "normal",
     "mouse_step": 40,
     "live_on": True,
@@ -30,11 +30,12 @@ def load_config():
         cfg = json.load(f)
     for k, v in DEFAULTS.items():
         cfg.setdefault(k, v)
-    # v3.4 one-time migration: fastest safe live refresh (2s) as
-    # the new default; afterwards the user's Settings choice sticks.
-    if not cfg.get("live_speed_migrated"):
-        cfg["live_interval_seconds"] = 2
-        cfg["live_speed_migrated"] = True
+    # v3.5 one-time migration: variable refresh. Movement sends
+    # instantly; live_interval_seconds is now only the still-screen
+    # heartbeat (10s). Afterwards the Settings choice sticks.
+    if not cfg.get("live_variable_migrated"):
+        cfg["live_interval_seconds"] = 10
+        cfg["live_variable_migrated"] = True
         try:
             save_config(cfg)
         except Exception:

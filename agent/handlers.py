@@ -50,12 +50,13 @@ def _esc(text):
 
 
 def _interval(cfg):
-    """Live refresh seconds. Fastest safe = 2 (Telegram edit
-    rate limit is ~1/sec; v3.4 default)."""
+    """Still-screen heartbeat seconds (v3.5 variable refresh).
+    Movement always sends instantly; this is only how often a
+    still screen proves it is alive. Default 10s."""
     try:
-        return max(2, min(10, int(cfg.get("live_interval_seconds", 2))))
+        return max(8, min(30, int(cfg.get("live_interval_seconds", 10))))
     except (TypeError, ValueError):
-        return 2
+        return 10
 
 
 def _mouse_step(cfg):
@@ -114,20 +115,26 @@ def _main_caption(cfg):
     zoom_note = "" if zoom == "full" else f" · 🔍 Zoom: {zoom}"
     if _live_on():
         return (f"🔴 <b>LIVE</b> · BulletRemote v{updater.current_version()} · "
-                f"{datetime.now():%I:%M:%S %p}{front}\n"
-                f"Refresh {_interval(cfg)}s{zoom_note}. Control below 👇")
+                f"{datetime.now():%I:%M %p}{front}\n"
+                f"Smart refresh: instant on movement, still = "
+                f"every {_interval(cfg)}s{zoom_note}. Control below 👇")
     return (f"📸 <b>SCREENSHOT mode</b> · BulletRemote "
             f"v{updater.current_version()} · "
-            f"{datetime.now():%I:%M:%S %p}{front}\n"
+            f"{datetime.now():%I:%M %p}{front}\n"
             f"Live is OFF{zoom_note}. Tap 📸 SS for a fresh screen; "
             "after every click a new screenshot comes automatically 👇")
 
 
-async def _capture(cfg):
+def _view_rect(cfg):
     view = _zoom(cfg)
     rect = None
     if view == "window":
         rect = window_control.foreground_info()["rect"]
+    return view, rect
+
+
+async def _capture(cfg):
+    view, rect = _view_rect(cfg)
     # Zoom crops are smaller on screen, so send them sharper.
     width = cfg["screenshot_max_width"] if view == "full" else 1600
     quality = cfg["screenshot_jpeg_quality"] if view == "full" else 88
@@ -144,11 +151,12 @@ async def _edit_card_photo(bot, chat_id, force=False):
         return False  # Smart Scan owns the photo (numbered markers)
     data, digest = await _capture(_cfg)
     if state.get("main_view"):
-        new_caption = _main_caption(_cfg)
-        if new_caption != state.get("caption"):
-            state["caption"] = new_caption[:1024]
-            force = True
-    if not force and digest == state.get("hash"):
+        # Caption rides along with the next real photo edit; a
+        # caption-only change must NEVER spend a Telegram edit
+        # (v3.4 bug: clock seconds forced an edit every cycle).
+        state["caption"] = _main_caption(_cfg)[:1024]
+    if not force and not screenshot.signatures_changed(
+            state.get("hash"), digest):
         return False
     try:
         await bot.edit_message_media(
@@ -159,9 +167,12 @@ async def _edit_card_photo(bot, chat_id, force=False):
             reply_markup=state["markup"],
         )
         state["hash"] = digest
+        state["last_edit_at"] = time.monotonic()
         return True
     except RetryAfter as e:
-        await asyncio.sleep(e.retry_after + 1)
+        state["retry_until"] = time.monotonic() + e.retry_after + 1
+        tasks.log(f"Telegram rate limit: pausing edits "
+                  f"{e.retry_after + 1}s")
         return False
     except BadRequest as e:
         if "not modified" in str(e).lower():
@@ -174,18 +185,59 @@ async def _edit_card_photo(bot, chat_id, force=False):
         return False
 
 
+# v3.5 variable refresh tuning:
+_POLL_SECONDS = 0.7        # local screen check (nothing sent)
+_MIN_EDIT_GAP = 2.5        # continuous change (movie/moving):
+                           # never edit faster than this - API safe
+_INSTANT_AFTER_STILL = 4.0  # first change after stillness this
+                           # long goes out immediately, no gap wait
+
+
 async def _live_loop(bot, chat_id):
+    """Variable refresh rate (Pobitra's design, v3.5).
+
+    Checks the screen locally every ~0.7s (masked signature:
+    taskbar clock/speed meter ignored). Still screen: refresh
+    rate is effectively zero - one heartbeat edit every ~10s.
+    Any click/cursor move/window open: screenshot goes out
+    instantly. Continuous change (he keeps moving, or a movie
+    plays): edits are capped at one per 2.5s, always the latest
+    frame, so Telegram never rate-blocks the bot. When he stops,
+    it stops.
+    """
     try:
         while True:
+            await asyncio.sleep(_POLL_SECONDS)
             state = _cards.get(chat_id)
             if not state or not state.get("live"):
                 break
-            await asyncio.sleep(_interval(_cfg))
-            state = _cards.get(chat_id)
-            if not state or not state.get("live"):
-                break
+            if state.get("scan"):
+                continue  # Smart Scan owns the photo
             try:
-                await _edit_card_photo(bot, chat_id)
+                now = time.monotonic()
+                if now < state.get("retry_until", 0):
+                    continue
+                last_edit = state.get("last_edit_at", 0)
+                view, rect = _view_rect(_cfg)
+                probe = await asyncio.to_thread(
+                    screenshot.probe_signature, view, rect)
+                changed = screenshot.signatures_changed(
+                    state.get("hash"), probe)
+                if changed:
+                    still_for = now - state.get("last_change_at",
+                                                last_edit)
+                    gap_ok = (now - last_edit >= _MIN_EDIT_GAP
+                              or still_for >= _INSTANT_AFTER_STILL)
+                    if gap_ok:
+                        # Recaptures inside, so the frame sent is
+                        # always the latest (queue-latest).
+                        if await _edit_card_photo(bot, chat_id,
+                                                  force=True):
+                            state["last_change_at"] = time.monotonic()
+                    # else: change is queued - next polls send the
+                    # newest frame once the safe gap passes.
+                elif now - last_edit >= _interval(_cfg):
+                    await _edit_card_photo(bot, chat_id, force=True)
             except Exception as e:
                 tasks.log(f"Live loop error (continuing): {e}")
     except asyncio.CancelledError:
@@ -268,6 +320,8 @@ async def send_live_card(bot, chat_id, caption=None):
     message_store.track_message(msg)
     _cards[chat_id] = {"message_id": msg.message_id, "task": None,
                        "hash": digest, "caption": caption,
+                       "last_edit_at": time.monotonic(),
+                       "last_change_at": time.monotonic(),
                        "markup": markup, "live": _live_on(),
                        "main_view": caption.startswith(("🔴", "📸")),
                        "cleanup_task": asyncio.create_task(
@@ -601,6 +655,7 @@ def register(app, cfg):
         if chat_id not in _cards and q.message.photo:
             _cards[chat_id] = {"message_id": q.message.message_id,
                                "task": None, "hash": None,
+                               "last_edit_at": 0, "last_change_at": 0,
                                "caption": _main_caption(cfg),
                                "markup": _main_markup(), "live": _live_on()}
             _ensure_loop(bot, chat_id)
@@ -1008,17 +1063,29 @@ def register(app, cfg):
                             "🎮 <b>D-Pad + Keys</b> — navigate like a controller:",
                             menus.keys_menu())
 
+            elif data == "shortcuts" or data.startswith("shortcuts_page:"):
+                page = int(data.split(":")[1]) \
+                    if data.startswith("shortcuts_page:") else 0
+                pages = max(1, (len(menus.SHORTCUTS)
+                                + menus.SHORTCUTS_PAGE_SIZE - 1)
+                            // menus.SHORTCUTS_PAGE_SIZE)
+                await _show(
+                    bot, chat_id,
+                    f"⚡ <b>Shortcuts</b> — page {page + 1}/{pages}, "
+                    "most used first. Tap one, it presses on the PC 👆",
+                    menus.shortcuts_menu(page))
+
             elif data.startswith("key:"):
                 name = data.split(":", 1)[1]
                 await asyncio.to_thread(input_control.press_key, name)
                 tasks.log(f"Key press: {name}")
-                _post_action_refresh(bot, chat_id, delay=1)
+                _post_action_refresh(bot, chat_id, delay=0.7)
 
             elif data.startswith("hotkey:"):
                 combo = data.split(":", 1)[1].split("+")
                 await asyncio.to_thread(input_control.hotkey, *combo)
                 tasks.log(f"Hotkey: {'+'.join(combo)}")
-                _post_action_refresh(bot, chat_id, delay=1)
+                _post_action_refresh(bot, chat_id, delay=0.7)
 
             elif data == "mouse":
                 await _show(
@@ -1109,11 +1176,11 @@ def register(app, cfg):
                 streak = context.user_data.get("nudge_streak", 0)
                 if (last == (dx, dy)
                         and now - context.user_data.get(
-                            "last_nudge_at", 0) < 2.5):
+                            "last_nudge_at", 0) < 3.0):
                     streak = min(streak + 1, 3)
                 else:
                     streak = 0
-                factor = (1, 1.6, 2.4, 3.5)[streak]
+                factor = (1, 1.5, 2.2, 3.2)[streak]
                 context.user_data["last_nudge"] = (dx, dy)
                 context.user_data["nudge_streak"] = streak
                 context.user_data["last_nudge_at"] = now
@@ -1121,7 +1188,7 @@ def register(app, cfg):
                     input_control.smooth_nudge,
                     int(dx * factor), int(dy * factor),
                     _mouse_speed(cfg))
-                _post_action_refresh(bot, chat_id, delay=1)
+                _post_action_refresh(bot, chat_id, delay=0.6)
 
             elif data == "click_name":
                 if not ui_click.HAS_UIA:
@@ -1369,7 +1436,8 @@ def register(app, cfg):
                 await _show(bot, chat_id,
                             f"🔧 <b>Settings</b>\n\n"
                             f"Version: <b>v{updater.current_version()}</b>\n"
-                            f"Live refresh: {_interval(cfg)}s · "
+                            f"Smart refresh (still heartbeat "
+                            f"{_interval(cfg)}s) · "
                             f"Auto-clean: "
                             f"{'ON' if _auto_clean(cfg) else 'OFF'}\n"
                             f"Scripts folder: <code>{_esc(cfg.get('scripts_folder'))}</code>\n"
@@ -1409,17 +1477,20 @@ def register(app, cfg):
 
             elif data == "interval_menu":
                 await _show(bot, chat_id,
-                            "⏱ <b>Live refresh interval</b>\n"
-                            "Faster = smoother, but Telegram rate limits apply. "
-                            "4-5s is the sweet spot.",
+                            "⏱ <b>Still-screen heartbeat</b>\n"
+                            "Movement always sends instantly. This is "
+                            "only how often a still screen refreshes "
+                            "by itself:",
                             menus.interval_menu(_interval(cfg)))
 
             elif data.startswith("interval:"):
                 cfg["live_interval_seconds"] = int(data.split(":")[1])
                 save_config(cfg)
-                tasks.log(f"Live interval set to {_interval(cfg)}s")
+                tasks.log(f"Still heartbeat set to {_interval(cfg)}s")
                 await _show(bot, chat_id,
-                            f"✅ Live refresh set to <b>{_interval(cfg)}s</b>.",
+                            f"✅ Still-screen heartbeat: "
+                            f"<b>{_interval(cfg)}s</b> "
+                            "(movement stays instant).",
                             _settings_markup())
 
             elif data == "auto_clean_toggle":

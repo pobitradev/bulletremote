@@ -14,26 +14,80 @@ def _back():
 
 
 def main_card(live_on=True):
-    """Main card. Live toggle + SS (screenshot) always visible (v3.0)."""
+    """Main card arranged by Pobitra's real use (v3.5):
+    1st = live screen + number navigation (Smart Scan),
+    2nd = typing, then shortcuts/mouse; optional info (system,
+    hardware, network) lives behind More."""
     live_btn = (B("🔴 Live: ON — tap to stop", callback_data="live_toggle")
                 if live_on else
                 B("⚪ Live: OFF — tap to start", callback_data="live_toggle"))
     return InlineKeyboardMarkup([
-        [B("✅ Enter / OK", callback_data="enter_ok")],
         [B("🎯 Smart Scan — tap by number", callback_data="smart_scan")],
         [live_btn,
          B("📸 SS Screenshot", callback_data="ss")],
-        [B("📱 This App", callback_data="this_app"),
-         B("🚀 Apps", callback_data="apps"),
-         B("🌐 Browser", callback_data="browser")],
         [B("⌨️ Type Text", callback_data="type_text"),
-         B("🎹 Keys", callback_data="keys"),
-         B("🖱️ Mouse", callback_data="mouse")],
+         B("✅ Enter / OK", callback_data="enter_ok")],
+        [B("⚡ Shortcuts", callback_data="shortcuts"),
+         B("🖱️ Mouse", callback_data="mouse"),
+         B("🎮 D-Pad", callback_data="keys")],
+        [B("🚀 Apps", callback_data="apps"),
+         B("🌐 Browser", callback_data="browser"),
+         B("📱 This App", callback_data="this_app")],
         [B("🪟 Windows", callback_data="windows"),
          B("🔍 Zoom", callback_data="zoom_menu"),
          B("🧭 Navigate", callback_data="navigate")],
         [B("➕ More", callback_data="more")],
     ])
+
+
+# v3.5: shortcut buttons, 10 per page, most-used first.
+SHORTCUTS = [
+    ("📌 Ctrl+V Paste", "hotkey:ctrl+v"),
+    ("📋 Ctrl+C Copy", "hotkey:ctrl+c"),
+    ("↩️ Ctrl+Z Undo", "hotkey:ctrl+z"),
+    ("🗂️ Win+V Clipboard", "hotkey:win+v"),
+    ("✂️ Ctrl+X Cut", "hotkey:ctrl+x"),
+    ("☑️ Ctrl+A All", "hotkey:ctrl+a"),
+    ("💾 Ctrl+S Save", "hotkey:ctrl+s"),
+    ("🔀 Alt+Tab Switch", "hotkey:alt+tab"),
+    ("🖥️ Win+D Desktop", "hotkey:win+d"),
+    ("Esc", "key:esc"),
+    ("⏎ Enter", "key:enter"),
+    ("Tab", "key:tab"),
+    ("🔍 Ctrl+F Find", "hotkey:ctrl+f"),
+    ("➕ Ctrl+T New Tab", "hotkey:ctrl+t"),
+    ("✖️ Ctrl+W Close Tab", "hotkey:ctrl+w"),
+    ("📁 Win+E Explorer", "hotkey:win+e"),
+    ("🔒 Win+L Lock", "hotkey:win+l"),
+    ("❌ Alt+F4 Close", "hotkey:alt+f4"),
+    ("⚙️ Ctrl+Shift+Esc", "hotkey:ctrl+shift+esc"),
+    ("📷 PrtSc", "key:printscreen"),
+]
+SHORTCUTS_PAGE_SIZE = 10
+
+
+def shortcuts_menu(page=0):
+    pages = max(1, (len(SHORTCUTS) + SHORTCUTS_PAGE_SIZE - 1)
+                // SHORTCUTS_PAGE_SIZE)
+    page = max(0, min(page, pages - 1))
+    items = SHORTCUTS[page * SHORTCUTS_PAGE_SIZE:
+                      (page + 1) * SHORTCUTS_PAGE_SIZE]
+    rows, row = [], []
+    for label, cb in items:
+        row.append(B(label, callback_data=cb))
+        if len(row) == 2:
+            rows.append(row); row = []
+    if row:
+        rows.append(row)
+    nav = []
+    if page > 0:
+        nav.append(B("⬅️ Prev", callback_data=f"shortcuts_page:{page - 1}"))
+    if page < pages - 1:
+        nav.append(B("Next ➡️", callback_data=f"shortcuts_page:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append(_back())
+    return InlineKeyboardMarkup(rows)
 
 
 def more_menu(live_on=True):
@@ -293,6 +347,7 @@ def keys_menu():
         [B("⏮️ Prev", callback_data="key:prevtrack"),
          B("▶️ Play/Pause", callback_data="key:playpause"),
          B("⏭️ Next", callback_data="key:nexttrack")],
+        [B("⚡ All Shortcuts", callback_data="shortcuts")],
         _back(),
     ])
 
@@ -383,8 +438,7 @@ def power_menu():
 
 def settings_menu(interval, auto_clean=True, live_on=True):
     return InlineKeyboardMarkup([
-        [B(f"⏱ Live refresh: {interval}s "
-           f"({'Fast' if interval <= 2 else 'Normal' if interval <= 4 else 'Slow'})",
+        [B(f"⏱ Still-screen heartbeat: {interval}s",
            callback_data="interval_menu"),
          B("🔍 Zoom view", callback_data="zoom_menu")],
         [B("🔴 Live: ON — tap to stop" if live_on
@@ -411,15 +465,15 @@ def deps_retry_menu(retry_callback="fix_packages", back="menu"):
 
 
 def interval_menu(current):
-    """Live refresh speed (v3.4): Fast 2s is the fastest safe -
-    Telegram message edits are rate-limited around 1/second."""
+    """v3.5 variable refresh: movement always sends instantly;
+    this only sets how often a STILL screen sends a heartbeat."""
     rows = [[
-        B(f"{'✅ ' if current == 2 else ''}🚀 Fast 2s",
-          callback_data="interval:2"),
-        B(f"{'✅ ' if current == 4 else ''}🚶 Normal 4s",
-          callback_data="interval:4"),
-        B(f"{'✅ ' if current == 8 else ''}🐢 Slow 8s",
+        B(f"{'✅ ' if current == 8 else ''}💓 Every 8s",
           callback_data="interval:8"),
+        B(f"{'✅ ' if current == 10 else ''}💓 Every 10s",
+          callback_data="interval:10"),
+        B(f"{'✅ ' if current == 15 else ''}💓 Every 15s",
+          callback_data="interval:15"),
     ]]
     rows.append([B("⬅️ Back", callback_data="settings")])
     return InlineKeyboardMarkup(rows)

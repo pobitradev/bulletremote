@@ -32,7 +32,7 @@
       "path": "C:\\Users\\YourName\\Desktop"
     }
   ],
-  "live_interval_seconds": 2,
+  "live_interval_seconds": 10,
   "screenshot_jpeg_quality": 70,
   "screenshot_max_width": 1280,
   "script_timeout_seconds": 300,
