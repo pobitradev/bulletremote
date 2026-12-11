@@ -177,19 +177,37 @@ def _badge_font(size):
         return ImageFont.load_default()
 
 
+def badge_position(el, hw, r, img_w, img_h, is_desktop=False):
+    """Badge centre (v4.4): ON the element's top corner, no arrow.
+
+    Desktop: top-left corner of the icon graphic (centred in the
+    cell, label below stays visible). Other elements: top-left
+    corner of the element rect itself, nudged slightly inward, so
+    the number is unmistakably tied to that element. Clamped to
+    stay fully on the image.
+    """
+    ecx = (el[0] + el[2]) / 2
+    if is_desktop:
+        gw = (el[2] - el[0]) * 0.44
+        x = (ecx - gw / 2) + hw * 0.35
+        y = el[1] + r * 0.55
+    else:
+        x = el[0] + hw * 0.35
+        y = el[1] + r * 0.55
+    x = max(hw + 3, min(img_w - hw - 3, x))
+    y = max(r + 3, min(img_h - r - 3, y))
+    return x, y
+
+
 def capture_scan_frame(markers, max_width=1600, quality=88):
-    """Full-screen JPEG with numbered Smart Scan markers (v3.4).
+    """Full-screen JPEG with numbered Smart Scan markers (v4.4).
 
     markers: [(number, rect, is_field, is_desktop), ...] in real
     screen coordinates, rect = (left, top, right, bottom).
-    (number, rect, is_field) and legacy centre tuples also work.
-
-    v3.9: YELLOW badge with BLACK bold number. For DESKTOP icons
-    the badge sits ON the icon graphic itself, at its top corner,
-    so it is obvious which number belongs to which icon; the name
-    label below the graphic stays fully visible. Other elements
-    keep the beside-with-arrow placement. Text fields use a blue
-    badge with white number so they stand apart.
+    YELLOW badge, BLACK bold number, directly ON the element's
+    top corner (v4.4: arrow markers removed - they read poorly
+    on the phone). Desktop name labels stay visible. Text fields
+    use a blue badge with white number.
     """
     img = _grab_rgb().convert("RGBA")
     scale = 1.0
@@ -203,25 +221,6 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
     # readable on phone, small enough to sit beside an icon.
     r = max(16, int(17 * scale) + 2)
     font = _badge_font(int(r * 1.35))
-    # Every element rect (image coords): a badge must never cover
-    # ANY icon/element, not just its own (v3.7).
-    all_rects = []
-    for m in markers:
-        if len(m) >= 3 and isinstance(m[1], (tuple, list)):
-            l0, t0, r0, b0 = m[1]
-        else:
-            l0, r0 = m[1] - 18, m[1] + 18
-            t0, b0 = m[2] - 18, m[2] + 18
-        # Inset to the icon graphic itself (cell rects include
-        # label padding; badges may sit in that padding/gap).
-        # Icon GRAPHIC area only: centred horizontally, top ~55%
-        # of the cell (label sits below). Badges may use the
-        # corner padding/gaps, never the graphic or the name.
-        ix = (r0 - l0) * 0.28
-        gy1 = t0 + (b0 - t0) * 0.55
-        all_rects.append(((l0 + ix) * scale, t0 * scale,
-                          (r0 - ix) * scale, gy1 * scale))
-    placed = []  # (x, y, hw) badge centres already drawn
     for marker in markers:
         is_desktop = False
         if len(marker) >= 3 and isinstance(marker[1], (tuple, list)):
@@ -234,85 +233,12 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
             top, bottom = cy - 18, cy + 18
         # Element rect in image coordinates.
         el = (left * scale, top * scale, right * scale, bottom * scale)
-        ecx, ecy = (el[0] + el[2]) / 2, (el[1] + el[3]) / 2
         text = str(number)
         bbox = d.textbbox((0, 0), text, font=font)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
         hw = max(r, int(tw / 2) + 5)
-        gap = 5
-        anchor_y = el[1] + min((el[3] - el[1]) / 2, 24 * scale + 6)
-        # Candidates beside the element (left preferred), incl.
-        # diagonals; scored by overlap so the badge NEVER covers
-        # an icon when any clear spot exists (v3.7).
-        candidates = [
-            (el[0] - hw + 8, el[1] - r + 8),   # top-left corner gap
-            (el[2] + hw - 8, el[1] - r + 8),   # top-right corner gap
-            (el[0] - hw - gap, anchor_y),
-            (el[2] + hw + gap, anchor_y),
-            (el[0] - hw - gap, el[1] - r - gap),
-            (el[2] + hw + gap, el[1] - r - gap),
-            (ecx, el[1] - r - gap),
-            (el[0] - hw - gap, ecy),
-            (el[2] + hw + gap, ecy),
-            (ecx, el[3] + r + gap),
-            (el[0] - hw - gap, el[3] + r + gap),
-            (el[2] + hw + gap, el[3] + r + gap),
-        ]
-        def _score(nx, ny):
-            score = 0.0
-            for a0, a1, a2, a3 in all_rects:
-                ox = min(nx + hw, a2) - max(nx - hw, a0)
-                oy = min(ny + r, a3) - max(ny - r, a1)
-                if ox > 0 and oy > 0:
-                    score += ox * oy * 10
-            for px, py, pw in placed:
-                ox = min(nx + hw, px + pw) - max(nx - hw, px - pw)
-                oy = min(ny + r, py + r) - max(ny - r, py - r)
-                if ox > 0 and oy > 0:
-                    score += ox * oy * 10
-            return score
-        x = y = None
-        if is_desktop:
-            # ON the icon graphic, top corner (v3.9): graphic is
-            # centred horizontally in the cell, label below it.
-            # Badge centre on the graphic's top-left corner, nudged
-            # slightly inward - association is unmistakable and the
-            # name label underneath is never covered.
-            gw = (el[2] - el[0]) * 0.44
-            gx0 = ecx - gw / 2
-            x = max(hw + 3, min(img.width - hw - 3, gx0 + hw * 0.35))
-            y = max(r + 3, min(img.height - r - 3,
-                               el[1] + r * 0.55))
-            placed.append((x, y, hw))
-        best = None
-        for pref, (cx0, cy0) in enumerate(
-                [] if is_desktop else candidates):
-            nx = max(hw + 3, min(img.width - hw - 3, cx0))
-            ny = max(r + 3, min(img.height - r - 3, cy0))
-            score = _score(nx, ny) + pref  # tiny left preference
-            if best is None or score < best[0]:
-                best = (score, nx, ny)
-            if score <= pref:  # zero overlap: take it
-                break
-        if not is_desktop:
-            _s, x, y = best
-            placed.append((x, y, hw))
-        # Thin arrow from badge edge to the element's near edge.
-        tx = max(el[0], min(el[2], x))
-        ty = max(el[1], min(el[3], y))
-        if not is_desktop and abs(tx - x) + abs(ty - y) > 4:
-            d.line([x, y, tx, ty], fill=(255, 255, 255, 255), width=4)
-            d.line([x, y, tx, ty], fill=(200, 0, 0, 255), width=2)
-            # Small arrow head pointing into the element.
-            import math
-            ang = math.atan2(ty - y, tx - x)
-            for da in (2.65, -2.65):
-                hx = tx + 11 * math.cos(ang + da)
-                hy = ty + 11 * math.sin(ang + da)
-                d.line([tx, ty, hx, hy], fill=(255, 255, 255, 255),
-                       width=4)
-                d.line([tx, ty, hx, hy], fill=(200, 0, 0, 255),
-                       width=2)
+        x, y = badge_position(el, hw, r, img.width, img.height,
+                              is_desktop)
         # Yellow badge / black number; fields blue / white.
         fill = (0, 90, 255, 255) if is_field else (255, 214, 0, 255)
         num_fill = (255, 255, 255, 255) if is_field else (0, 0, 0, 255)

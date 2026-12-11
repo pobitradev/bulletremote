@@ -147,8 +147,7 @@ def _main_caption(cfg):
     if _live_on():
         return (banner + f"🔴 <b>LIVE</b> · BulletRemote v{updater.current_version()} · "
                 f"{datetime.now():%I:%M %p}{front}\n"
-                f"Smart refresh: instant on movement, still = "
-                f"every {_interval(cfg)}s{zoom_note}. Control below 👇")
+                f"Live refresh every 3s{zoom_note}. Control below 👇")
     return (banner + f"📸 <b>SCREENSHOT mode</b> · BulletRemote "
             f"v{updater.current_version()} · "
             f"{datetime.now():%I:%M %p}{front}\n"
@@ -216,6 +215,103 @@ async def _edit_card_photo(bot, chat_id, force=False):
         return False
 
 
+# v4.4: live screen DURING Smart Scan. Fixed safe interval -
+# Pobitra found variable-only refresh unreliable (screen looked
+# frozen while scanning). Every 3s the scan re-runs and the SAME
+# message is edited with fresh markers, so numbers stay correct
+# when windows open/close or pages change. Coalesced: one refresh
+# at a time, generation guard so a tap's fresh scan always wins,
+# RetryAfter respected - Telegram API stays safe.
+_SCAN_LIVE_INTERVAL = 3.0
+_LIVE_FIXED_INTERVAL = 3.0
+
+
+def _live_due(now, last, interval=_SCAN_LIVE_INTERVAL):
+    """Fixed-interval due check (pure, unit-tested)."""
+    return now - (last or 0) >= interval
+
+
+def _scan_caption_markup(elements, title, page, note=None):
+    pages = smart_scan.top_page_count()
+    page = max(0, min(page, pages - 1))
+    items = smart_scan.top_items(page)
+    caption = (f"🎯 <b>Smart Scan</b> — {len(elements)} tappable "
+               f"spots 👆\n"
+               "⭐ Below: the 10 most likely needed. "
+               "Any other spot: just <b>type its number</b> "
+               f"(e.g. <b>22</b>) and send — it gets tapped.\n"
+               f"🖥️ {_esc(title or 'Full screen')} · "
+               f"Top list {page + 1}/{pages} · "
+               f"🔴 live {datetime.now():%I:%M:%S %p}\n"
+               "🟡 yellow badge = tap · 🔵 blue badge = text field (tap, then type)")
+    if note:
+        caption = note + "\n" + caption
+    markup = menus.scan_menu(
+        [(idx, num, it["name"], it["is_field"])
+         for idx, num, it in items], page, pages)
+    return caption[:1024], markup, page
+
+
+async def _refresh_scan_live(bot, chat_id):
+    """Re-scan + edit the same card with fresh markers (v4.4)."""
+    state = _cards.get(chat_id)
+    if not state or not state.get("scan") or state.get("scan_busy"):
+        return False
+    if time.monotonic() < state.get("retry_until", 0):
+        return False
+    state["scan_busy"] = True
+    gen = state.get("scan_gen", 0)
+    try:
+        elements, title, err = await asyncio.to_thread(smart_scan.scan)
+        state = _cards.get(chat_id)
+        if (not state or not state.get("scan")
+                or state.get("scan_gen", 0) != gen):
+            return False  # user acted meanwhile; their scan wins
+        if err or not elements:
+            tasks.log(f"Live scan refresh skipped: {err or 'empty'}")
+            state["last_scan_edit_at"] = time.monotonic()
+            return False
+        markers = [(i + 1, it["rect"], it["is_field"],
+                    bool(it.get("desktop")))
+                   for i, it in enumerate(elements)]
+        data = await asyncio.to_thread(
+            screenshot.capture_scan_frame, markers)
+        state = _cards.get(chat_id)
+        if (not state or not state.get("scan")
+                or state.get("scan_gen", 0) != gen):
+            return False
+        caption, markup, page = _scan_caption_markup(
+            elements, title, state.get("scan_page", 0))
+        try:
+            await bot.edit_message_media(
+                chat_id=chat_id, message_id=state["message_id"],
+                media=InputMediaPhoto(media=io.BytesIO(data),
+                                      caption=caption,
+                                      parse_mode="HTML"),
+                reply_markup=markup)
+        except BadRequest as e:
+            if "not modified" not in str(e).lower():
+                return False
+        except RetryAfter as e:
+            state["retry_until"] = time.monotonic() + e.retry_after + 1
+            tasks.log(f"Telegram rate limit: pausing edits "
+                      f"{e.retry_after + 1}s")
+            return False
+        state["caption"] = caption
+        state["markup"] = markup
+        state["scan_page"] = page
+        state["last_scan_edit_at"] = time.monotonic()
+        state["last_edit_at"] = time.monotonic()
+        return True
+    except Exception as e:
+        tasks.log(f"Live scan refresh error (continuing): {e}")
+        return False
+    finally:
+        state = _cards.get(chat_id)
+        if state:
+            state["scan_busy"] = False
+
+
 # v3.5 variable refresh tuning:
 _POLL_SECONDS = 0.5        # local screen check (nothing sent)
 _MIN_EDIT_GAP = 2.5        # continuous change (movie/moving):
@@ -243,7 +339,12 @@ async def _live_loop(bot, chat_id):
             if not state or not state.get("live"):
                 break
             if state.get("scan"):
-                continue  # Smart Scan owns the photo
+                # v4.4: live DURING scan - fresh markers every 3s.
+                if _live_on() and _live_due(
+                        time.monotonic(),
+                        state.get("last_scan_edit_at", 0)):
+                    await _refresh_scan_live(bot, chat_id)
+                continue
             try:
                 now = time.monotonic()
                 if now < state.get("retry_until", 0):
@@ -267,7 +368,9 @@ async def _live_loop(bot, chat_id):
                             state["last_change_at"] = time.monotonic()
                     # else: change is queued - next polls send the
                     # newest frame once the safe gap passes.
-                elif now - last_edit >= _interval(_cfg):
+                elif _live_due(now, last_edit, _LIVE_FIXED_INTERVAL):
+                    # v4.4 fixed 3s heartbeat: screen visibly live
+                    # even when still (variable-only felt frozen).
                     await _edit_card_photo(bot, chat_id, force=True)
             except Exception as e:
                 tasks.log(f"Live loop error (continuing): {e}")
@@ -657,12 +760,9 @@ def register(app, cfg):
                         menus.scan_fail_menu())
             _post_action_refresh(bot, chat_id, delay=1)
             return
-        pages = smart_scan.top_page_count()
-        page = max(0, min(page, pages - 1))
+        caption, markup, page = _scan_caption_markup(
+            elements, title, page, note=note)
         context.user_data["scan_page"] = page
-        items = smart_scan.top_items(page)
-        # Badges for EVERY spot, numbered globally (1..N): typing a
-        # number taps that exact spot, buttons show only the top 10.
         markers = [(i + 1, it["rect"], it["is_field"],
                     bool(it.get("desktop")))
                    for i, it in enumerate(elements)]
@@ -677,23 +777,13 @@ def register(app, cfg):
                         f"({_esc(e)}). Is the PC locked?",
                         menus.scan_fail_menu())
             return
-        caption = (f"🎯 <b>Smart Scan</b> — {len(elements)} tappable "
-                   f"spots 👆\n"
-                   "⭐ Below: the 10 most likely needed. "
-                   "Any other spot: just <b>type its number</b> "
-                   f"(e.g. <b>22</b>) and send — it gets tapped.\n"
-                   f"🖥️ {_esc(title or 'Full screen')} · "
-                   f"Top list {page + 1}/{pages}\n"
-                   "🟡 yellow badge = tap · 🔵 blue badge = text field (tap, then type)")
-        if note:
-            caption = note + "\n" + caption
-        markup = menus.scan_menu(
-            [(idx, num, it["name"], it["is_field"])
-             for idx, num, it in items], page, pages)
         if not state:
             await send_live_card(bot, chat_id)
             state = _cards.get(chat_id)
         state["scan"] = True
+        state["scan_page"] = page
+        state["scan_gen"] = state.get("scan_gen", 0) + 1
+        state["last_scan_edit_at"] = time.monotonic()
         state["caption"] = caption[:1024]
         state["markup"] = markup
         state["main_view"] = False
@@ -719,7 +809,9 @@ def register(app, cfg):
                                    "task": None, "hash": None,
                                    "caption": caption[:1024],
                                    "markup": markup, "live": _live_on(),
-                                   "main_view": False, "scan": True}
+                                   "main_view": False, "scan": True,
+                                   "scan_page": page,
+                                   "last_scan_edit_at": time.monotonic()}
                 _ensure_loop(bot, chat_id)
         except RetryAfter as e:
             await asyncio.sleep(e.retry_after + 1)
@@ -730,7 +822,16 @@ def register(app, cfg):
 
     async def _scan_tap(bot, chat_id, context, idx):
         """Tap scan element idx (button or typed number), then re-scan."""
-        item = await asyncio.to_thread(smart_scan.click_cached, idx)
+        _st = _cards.get(chat_id)
+        if _st:
+            _st["scan_gen"] = _st.get("scan_gen", 0) + 1
+            _st["scan_busy"] = True
+        try:
+            item = await asyncio.to_thread(smart_scan.click_cached, idx)
+        finally:
+            _st = _cards.get(chat_id)
+            if _st:
+                _st["scan_busy"] = False
         tasks.log(f"Smart Scan tap #{idx + 1}: {item['name']} "
                   f"({item['type']})")
         if item["is_field"]:
