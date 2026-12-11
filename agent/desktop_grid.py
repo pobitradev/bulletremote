@@ -138,7 +138,7 @@ def folder_items():
     return items
 
 
-def _clusters(values, tol=42):
+def _clusters(values, tol=34):
     """Sorted cluster centres of near-equal coordinates."""
     centres = []
     for v in sorted(values):
@@ -234,18 +234,24 @@ def build_desktop_items(uia_items, screen_w, screen_h):
      cell_w, cell_h) = _calibrate(uia_items, screen_w, screen_h)
     # Rows that fit above the taskbar (~56px reserved at bottom);
     # e.g. 1080p, origin ~52, spacing ~140 -> 7 rows.
-    rows_per_col = int((screen_h - 56 - origin_y) // spacing_y) + 1
-    rows_per_col = max(1, rows_per_col)
-    while (rows_per_col > 1
-           and origin_y + (rows_per_col - 1) * spacing_y
-           > screen_h - 70):
-        rows_per_col -= 1
-    max_col = max(0, int((screen_w - origin_x) // spacing_x))
+    # Estimate the actual occupied row count from robustly clustered
+    # UIA centres. UIA exposes icon, label and wrapper rectangles; using
+    # their raw count/median spacing used to split one row into several
+    # bands and shift every subsequent column. The grid is column-major.
+    y_centres = _clusters([it["center"][1] for it in anchors], tol=34)
+    rows_per_col = len(y_centres)
+    if rows_per_col < 2:
+        rows_per_col = max(1, int((screen_h - 56 - origin_y)
+                                  // spacing_y) + 1)
+    # A centre is valid only while the complete cell remains onscreen.
+    max_col = max(0, int((screen_w - 24 - origin_x) // spacing_x))
     result = []
-    for index, name in enumerate(names):
+    capacity = (max_col + 1) * rows_per_col
+    if len(names) > capacity:
+        tasks.log(f"Desktop grid capacity {capacity} < item count {len(names)}; "
+                  "using conservative screen-fit spacing")
+    for index, name in enumerate(names[:capacity]):
         col, row = divmod(index, rows_per_col)
-        if col > max_col:
-            break  # no visible cell left; logged below
         cx = int(origin_x + col * spacing_x)
         cy = int(origin_y + row * spacing_y)
         rect = (int(cx - cell_w / 2), int(cy - cell_h / 2),

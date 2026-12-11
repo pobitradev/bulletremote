@@ -488,8 +488,14 @@ def scan():
                 screen_w, screen_h)
             items = [it for it in items if not it.get("desktop")]
             items.extend(desk_items)
-        except Exception:
-            pass  # UIA desktop items stay as the fallback
+        except Exception as exc:
+            # Never fall back to the raw UIA desktop list: it contains
+            # icon/label/wrapper duplicates and is the source of the
+            # duplicate-number + missing-column regression. Fail closed
+            # for desktop markers, while leaving other window targets.
+            tasks.log(f"Desktop grid scan failed; suppressing raw UIA "
+                      f"desktop markers to avoid duplicates: {exc}")
+            items = [it for it in items if not it.get("desktop")]
         # Covered desktop icons are not visible/clickable - skip
         # only those; every VISIBLE desktop icon stays marked.
         if cover_rects:
