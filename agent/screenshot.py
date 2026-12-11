@@ -200,9 +200,24 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
                          Image.LANCZOS)
     overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(overlay)
-    # Compact badge: ~34px tall on the sent image.
-    r = max(15, int(17 * scale) + 3)
-    font = _badge_font(int(r * 1.3))
+    # Balanced badge: ~30px tall on the sent image - clearly
+    # readable on phone, small enough to sit beside an icon.
+    r = max(13, int(14 * scale) + 1)
+    font = _badge_font(int(r * 1.25))
+    # Every element rect (image coords): a badge must never cover
+    # ANY icon/element, not just its own (v3.7).
+    all_rects = []
+    for m in markers:
+        if len(m) == 3:
+            l0, t0, r0, b0 = m[1]
+        else:
+            l0, r0 = m[1] - 18, m[1] + 18
+            t0, b0 = m[2] - 18, m[2] + 18
+        # Inset to the icon graphic itself (cell rects include
+        # label padding; badges may sit in that padding/gap).
+        ix = (r0 - l0) * 0.22
+        all_rects.append(((l0 + ix) * scale, t0 * scale,
+                          (r0 - ix) * scale, b0 * scale))
     placed = []  # (x, y, hw) badge centres already drawn
     for marker in markers:
         if len(marker) == 3:
@@ -218,59 +233,55 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
         text = str(number)
         bbox = d.textbbox((0, 0), text, font=font)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        hw = max(r, int(tw / 2) + 7)
-        gap = 7
-        # Candidate badge centres: beside the element, never on it.
-        # Left first (Pobitra), then right, above, below; the
-        # vertical anchor is the element's upper part (the icon),
-        # so the name label below is not covered either.
-        anchor_y = el[1] + min((el[3] - el[1]) / 2, 26 * scale + 8)
+        hw = max(r, int(tw / 2) + 5)
+        gap = 5
+        anchor_y = el[1] + min((el[3] - el[1]) / 2, 24 * scale + 6)
+        # Candidates beside the element (left preferred), incl.
+        # diagonals; scored by overlap so the badge NEVER covers
+        # an icon when any clear spot exists (v3.7).
         candidates = [
-            (el[0] - hw - gap, anchor_y),          # left
-            (el[2] + hw + gap, anchor_y),          # right
-            (ecx, el[1] - r - gap),                # above
-            (ecx, el[3] + r + gap),                # below
+            (el[0] - hw - gap, anchor_y),
+            (el[2] + hw + gap, anchor_y),
+            (el[0] - hw - gap, el[1] - r - gap),
+            (el[2] + hw + gap, el[1] - r - gap),
+            (ecx, el[1] - r - gap),
             (el[0] - hw - gap, ecy),
             (el[2] + hw + gap, ecy),
+            (ecx, el[3] + r + gap),
+            (el[0] - hw - gap, el[3] + r + gap),
+            (el[2] + hw + gap, el[3] + r + gap),
         ]
+        def _score(nx, ny):
+            score = 0.0
+            for a0, a1, a2, a3 in all_rects:
+                ox = min(nx + hw, a2) - max(nx - hw, a0)
+                oy = min(ny + r, a3) - max(ny - r, a1)
+                if ox > 0 and oy > 0:
+                    score += ox * oy * 10
+            for px, py, pw in placed:
+                ox = min(nx + hw, px + pw) - max(nx - hw, px - pw)
+                oy = min(ny + r, py + r) - max(ny - r, py - r)
+                if ox > 0 and oy > 0:
+                    score += ox * oy * 10
+            return score
         x = y = None
-        for cx0, cy0 in candidates:
+        best = None
+        for pref, (cx0, cy0) in enumerate(candidates):
             nx = max(hw + 3, min(img.width - hw - 3, cx0))
             ny = max(r + 3, min(img.height - r - 3, cy0))
-            # Must not cover the element itself...
-            if (nx + hw > el[0] - 1 and nx - hw < el[2] + 1
-                    and ny + r > el[1] - 1 and ny - r < el[3] + 1):
-                continue
-            # ...nor another badge.
-            if any(abs(nx - px) < hw + pw + 3
-                   and abs(ny - py) < 2 * r + 3
-                   for px, py, pw in placed):
-                continue
-            x, y = nx, ny
-            break
-        if x is None:
-            # Dense area: staircase left from the left candidate,
-            # still beside the element if at all possible.
-            base_x, base_y = candidates[0]
-            for step in range(1, 7):
-                nx = max(hw + 3, min(img.width - hw - 3,
-                                      base_x - step * (2 * hw + 4)))
-                ny = max(r + 3, min(img.height - r - 3, base_y))
-                if not any(abs(nx - px) < hw + pw + 3
-                           and abs(ny - py) < 2 * r + 3
-                           for px, py, pw in placed):
-                    x, y = nx, ny
-                    break
-            if x is None:
-                x = max(hw + 3, min(img.width - hw - 3, base_x))
-                y = max(r + 3, min(img.height - r - 3, base_y))
+            score = _score(nx, ny) + pref  # tiny left preference
+            if best is None or score < best[0]:
+                best = (score, nx, ny)
+            if score <= pref:  # zero overlap: take it
+                break
+        _s, x, y = best
         placed.append((x, y, hw))
         # Thin arrow from badge edge to the element's near edge.
         tx = max(el[0], min(el[2], x))
         ty = max(el[1], min(el[3], y))
         if abs(tx - x) + abs(ty - y) > 4:
-            d.line([x, y, tx, ty], fill=(255, 255, 255, 255), width=5)
-            d.line([x, y, tx, ty], fill=(200, 0, 0, 255), width=3)
+            d.line([x, y, tx, ty], fill=(255, 255, 255, 255), width=4)
+            d.line([x, y, tx, ty], fill=(200, 0, 0, 255), width=2)
             # Small arrow head pointing into the element.
             import math
             ang = math.atan2(ty - y, tx - x)
@@ -278,9 +289,9 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
                 hx = tx + 11 * math.cos(ang + da)
                 hy = ty + 11 * math.sin(ang + da)
                 d.line([tx, ty, hx, hy], fill=(255, 255, 255, 255),
-                       width=5)
+                       width=4)
                 d.line([tx, ty, hx, hy], fill=(200, 0, 0, 255),
-                       width=3)
+                       width=2)
         # Yellow badge / black number; fields blue / white.
         fill = (0, 90, 255, 255) if is_field else (255, 214, 0, 255)
         num_fill = (255, 255, 255, 255) if is_field else (0, 0, 0, 255)

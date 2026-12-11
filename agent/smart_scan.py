@@ -6,10 +6,11 @@ notifications (e.g. Chrome's "Restore pages?" bubble with its
 cross), other open windows and the taskbar. Elements are merged,
 deduped by rect+name, prioritized foreground + popups first.
 
-v3.4: DESKTOP VIA LISTVIEW - UIA still missed right-column icons,
-so desktop icons come from the SysListView32 itself
-(agent/desktop_icons.py, every icon Explorer shows), merged with
-the UIA pass and deduped by proximity; UIA is the fallback.
+v3.7: DESKTOP VIA FOLDER + GRID - UIA alone missed whole columns,
+so desktop icons come from enumerating the Desktop folders and
+placing every item on the icon grid calibrated from UIA-detected
+icons (agent/desktop_grid.py); system icons keep UIA positions.
+v3.4: yellow beside-icon markers with arrow (Pobitra's design).
 v3.3: DESKTOP COMPLETE + VISIBLE MARKERS - every desktop
 icon/folder/file/app is marked (no thinning, no cap can drop a
 desktop item; only icons actually covered by a window are skipped),
@@ -42,7 +43,7 @@ deps.py auto-installs comtypes if missing.
 import re
 import time
 
-from . import desktop_icons, input_control, uia, window_control
+from . import desktop_grid, input_control, uia, window_control
 
 HAS_UIA = uia.HAS_UIA
 
@@ -411,42 +412,18 @@ def scan():
                 if found:
                     scanned += 1
                     items.extend(found)
-        # v3.4: authoritative desktop icons from the ListView.
-        # UIA desktop items that duplicate one (same spot / same
-        # name nearby) are dropped; UIA-only items stay as extras.
+        # v3.7: complete desktop from folder + grid. UIA desktop
+        # items are only calibration anchors / system icons; every
+        # Desktop-folder item gets a number, missed columns filled
+        # column-major (agent/desktop_grid.py).
         try:
-            lv_icons = desktop_icons.list_desktop_icons()
+            desk_items = desktop_grid.build_desktop_items(
+                [it for it in items if it.get("desktop")],
+                screen_w, screen_h)
+            items = [it for it in items if not it.get("desktop")]
+            items.extend(desk_items)
         except Exception:
-            lv_icons = []
-        if lv_icons:
-            lv_items = []
-            for icon in lv_icons:
-                cx, cy = icon["center"]
-                if not (0 <= cx < screen_w and 0 <= cy < screen_h):
-                    continue
-                lv_items.append({
-                    "name": _clean(icon["name"]) or "Desktop icon",
-                    "name_raw": icon["name"], "type": "ListItem",
-                    "rect": icon["rect"], "center": icon["center"],
-                    "is_field": False, "runtime_id": (),
-                    "hwnd": icon.get("hwnd") or 0,
-                    "window_title": "Desktop", "priority": 3,
-                    "desktop": True,
-                })
-            def _dup_of_lv(it):
-                cx, cy = it["center"]
-                for lv in lv_items:
-                    lx, ly = lv["center"]
-                    dist = max(abs(cx - lx), abs(cy - ly))
-                    if dist <= 36:
-                        return True
-                    if (dist <= 80 and it["name"].lower()
-                            == lv["name"].lower()):
-                        return True
-                return False
-            items = [it for it in items
-                     if not it.get("desktop") or not _dup_of_lv(it)]
-            items.extend(lv_items)
+            pass  # UIA desktop items stay as the fallback
         # Covered desktop icons are not visible/clickable - skip
         # only those; every VISIBLE desktop icon stays marked.
         if cover_rects:
