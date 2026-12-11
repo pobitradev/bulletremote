@@ -1,4 +1,6 @@
-# BulletRemote v3.8 — Telegram দিয়ে PC Control
+# BulletRemote v3.9 — Telegram দিয়ে PC Control
+- **🗜️ Compact menu (v3.9)** — সব keyboard সর্বোচ্চ ~৫ row, PC screen বড় দেখা যাবে; Mouse Pad শুধু দিক+Click+Double/Right/Drag, step/speed/scroll/zone Mouse Settings-এ; D-Pad-এর media/volume More Keys-এ; Apps/Windows/নামের list page আকারে
+- **🎯 এক icon = এক নম্বর (v3.9)** — duplicate marker বাদ, নম্বর badge সরাসরি icon-এর উপরের কোণায়, নিচের নাম পরিষ্কার দেখা যাবে
 - **🎯 Desktop সব icon (v3.8)** — Desktop folder-এর সব item list করে icon grid অনুযায়ী সাজানো হয়, তাই ডানদিকের column-সহ **প্রতিটা** icon/folder/file/app-এ নম্বর পড়বে; Recycle Bin/This PC-ও থাকবে। নম্বর ছোট **হলুদ badge**-এ কালো bold সংখ্যা, icon-এর পাশে সরু তীরসহ — icon আর নাম ঢাকবে না, স্পষ্ট পড়া যাবে
 - **🆕 Update awareness (v3.6)** — নতুন version এলে নিজে থেকেই সামনে আসবে: main card-এর caption-এ **"🆕 New update arrived — vX.Y"** আর সবার প্রথমে **Update button**। যেকোনো button click-এ (সর্বোচ্চ ২ মিনিটে একবার, background-এ) আর প্রতি ৩০ মিনিটে নিজে check করে; আলাদা spam message আসবে না, update না করা পর্যন্ত banner থাকবে
 - **🔴 Variable Refresh Live (v3.5)** — screen still থাকলে refresh প্রায় zero (শুধু ~১০ সেকেন্ডে একটা heartbeat; Settings-এ 8/10/15s), click/cursor move/window open হলেই **সঙ্গে সঙ্গে** screenshot, নড়তে থাকলে continuous live কিন্তু সর্বোচ্চ ২.৫ সেকেন্ডে একবার edit (movie চললেও Telegram API block খাবে না)। নিচের clock-এর second আর network speed meter ignore করা হয় — ওগুলোর জন্য আর প্রতি ২ সেকেন্ডে screenshot আসবে না

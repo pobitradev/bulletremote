@@ -358,6 +358,47 @@ def _thin(items):
     return final
 
 
+def _dedupe_desktop(items):
+    """v3.9 safety net: strictly ONE marker per desktop icon.
+
+    Desktop items whose centres are within 40px, or whose rects
+    overlap by more than half the smaller rect, are the same icon
+    reported twice (UIA icon+label, or UIA+folder grid fill).
+    Keep the best: named, icon-typed, largest rect. Non-desktop
+    items pass through untouched.
+    """
+    def rank(it):
+        l, t, r, b = it["rect"]
+        return (bool((it.get("name_raw") or "").strip()),
+                it.get("type") in ("ListItem", "DataItem", "Custom",
+                                   "Group", "Pane", "Button"),
+                it.get("type") not in ("Text", "Image"),
+                (r - l) * (b - t))
+    desk = sorted((it for it in items if it.get("desktop")),
+                  key=rank, reverse=True)
+    kept = []
+    for it in desk:
+        cx, cy = it["center"]
+        l, t, r, b = it["rect"]
+        dup = False
+        for k in kept:
+            kx, ky = k["center"]
+            if abs(cx - kx) <= 40 and abs(cy - ky) <= 40:
+                dup = True
+                break
+            kl, kt, kr, kb = k["rect"]
+            ox = min(r, kr) - max(l, kl)
+            oy = min(b, kb) - max(t, kt)
+            if ox > 0 and oy > 0:
+                smaller = min((r - l) * (b - t), (kr - kl) * (kb - kt))
+                if smaller > 0 and ox * oy > 0.5 * smaller:
+                    dup = True
+                    break
+        if not dup:
+            kept.append(it)
+    return [it for it in items if not it.get("desktop")] + kept
+
+
 def scan():
     """Full-screen scan. Returns (elements, summary, error).
 
@@ -436,6 +477,7 @@ def scan():
                          l <= it["center"][0] <= r
                          and t <= it["center"][1] <= b
                          for l, t, r, b in cover_rects)]
+        items = _dedupe_desktop(items)
         items = _thin(items)
         # Foreground + popups first; reading order inside each group.
         items.sort(key=lambda it: (it["priority"],

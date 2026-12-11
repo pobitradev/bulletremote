@@ -180,17 +180,16 @@ def _badge_font(size):
 def capture_scan_frame(markers, max_width=1600, quality=88):
     """Full-screen JPEG with numbered Smart Scan markers (v3.4).
 
-    markers: [(number, rect, is_field), ...] in real screen
-    coordinates, rect = (left, top, right, bottom). Legacy
-    (number, center_x, center_y, is_field) is also accepted.
+    markers: [(number, rect, is_field, is_desktop), ...] in real
+    screen coordinates, rect = (left, top, right, bottom).
+    (number, rect, is_field) and legacy centre tuples also work.
 
-    Pobitra's design (v3.4): YELLOW badge with BLACK bold number
-    (he preferred yellow), thick black outline + white outer ring
-    for contrast on any background. The badge is SMALL and sits
-    BESIDE the element - left side first, then right / above /
-    below - never on top of it, with a thin arrow line pointing
-    to the element. Icon and name stay fully visible. Text fields
-    use a blue badge with white number so they stand apart.
+    v3.9: YELLOW badge with BLACK bold number. For DESKTOP icons
+    the badge sits ON the icon graphic itself, at its top corner,
+    so it is obvious which number belongs to which icon; the name
+    label below the graphic stays fully visible. Other elements
+    keep the beside-with-arrow placement. Text fields use a blue
+    badge with white number so they stand apart.
     """
     img = _grab_rgb().convert("RGBA")
     scale = 1.0
@@ -208,7 +207,7 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
     # ANY icon/element, not just its own (v3.7).
     all_rects = []
     for m in markers:
-        if len(m) == 3:
+        if len(m) >= 3 and isinstance(m[1], (tuple, list)):
             l0, t0, r0, b0 = m[1]
         else:
             l0, r0 = m[1] - 18, m[1] + 18
@@ -224,8 +223,10 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
                           (r0 - ix) * scale, gy1 * scale))
     placed = []  # (x, y, hw) badge centres already drawn
     for marker in markers:
-        if len(marker) == 3:
-            number, rect, is_field = marker
+        is_desktop = False
+        if len(marker) >= 3 and isinstance(marker[1], (tuple, list)):
+            number, rect, is_field = marker[0], marker[1], marker[2]
+            is_desktop = bool(marker[3]) if len(marker) > 3 else False
             left, top, right, bottom = rect
         else:
             number, cx, cy, is_field = marker
@@ -271,8 +272,21 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
                     score += ox * oy * 10
             return score
         x = y = None
+        if is_desktop:
+            # ON the icon graphic, top corner (v3.9): graphic is
+            # centred horizontally in the cell, label below it.
+            # Badge centre on the graphic's top-left corner, nudged
+            # slightly inward - association is unmistakable and the
+            # name label underneath is never covered.
+            gw = (el[2] - el[0]) * 0.44
+            gx0 = ecx - gw / 2
+            x = max(hw + 3, min(img.width - hw - 3, gx0 + hw * 0.35))
+            y = max(r + 3, min(img.height - r - 3,
+                               el[1] + r * 0.55))
+            placed.append((x, y, hw))
         best = None
-        for pref, (cx0, cy0) in enumerate(candidates):
+        for pref, (cx0, cy0) in enumerate(
+                [] if is_desktop else candidates):
             nx = max(hw + 3, min(img.width - hw - 3, cx0))
             ny = max(r + 3, min(img.height - r - 3, cy0))
             score = _score(nx, ny) + pref  # tiny left preference
@@ -280,12 +294,13 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
                 best = (score, nx, ny)
             if score <= pref:  # zero overlap: take it
                 break
-        _s, x, y = best
-        placed.append((x, y, hw))
+        if not is_desktop:
+            _s, x, y = best
+            placed.append((x, y, hw))
         # Thin arrow from badge edge to the element's near edge.
         tx = max(el[0], min(el[2], x))
         ty = max(el[1], min(el[3], y))
-        if abs(tx - x) + abs(ty - y) > 4:
+        if not is_desktop and abs(tx - x) + abs(ty - y) > 4:
             d.line([x, y, tx, ty], fill=(255, 255, 255, 255), width=4)
             d.line([x, y, tx, ty], fill=(200, 0, 0, 255), width=2)
             # Small arrow head pointing into the element.

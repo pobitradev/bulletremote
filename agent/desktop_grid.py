@@ -207,17 +207,31 @@ def build_desktop_items(uia_items, screen_w, screen_h):
     # why whole columns kept losing their numbers. Now UIA icons
     # are the base (exact positions), and folder items UIA missed
     # only ADD grid-filled numbers. Nothing detected is dropped.
-    result, occupied = [], set()
-    for anchor in anchors:
-        occupied.add(cell_of(anchor["center"]))
-        result.append(dict(anchor))
-    # Unnamed UIA desktop items are real icons too - keep them.
+    # v3.9 STRICT ONE MARKER PER ICON: UIA often reports the same
+    # desktop icon 2-3 times (icon + label + group wrapper, sometimes
+    # with different names/types). Merge by grid CELL: keep only the
+    # best representative per cell (named, icon-typed, largest rect).
+    def _anchor_rank(it):
+        l, t, r, b = it["rect"]
+        named = bool((it.get("name_raw") or "").strip())
+        icon_typed = it.get("type") in ("ListItem", "DataItem",
+                                        "Custom", "Group", "Pane",
+                                        "Button", "Hyperlink")
+        label_like = it.get("type") in ("Text", "Image")
+        return (named, icon_typed, not label_like, (r - l) * (b - t))
+    best_by_cell = {}
     for it in uia_items:
-        if it not in anchors and it.get("center"):
-            cell = cell_of(it["center"])
-            if cell not in occupied:
-                occupied.add(cell)
-                result.append(dict(it))
+        if not it.get("center"):
+            continue
+        cell = cell_of(it["center"])
+        cur = best_by_cell.get(cell)
+        if cur is None or _anchor_rank(it) > _anchor_rank(cur):
+            best_by_cell[cell] = it
+    result, occupied = [], set(best_by_cell)
+    anchors = [best_by_cell[c] for c in sorted(
+        best_by_cell, key=lambda c: (c[0], c[1]))]
+    for anchor in anchors:
+        result.append(dict(anchor))
     anchor_names = {}
     for anchor in anchors:
         for key in ((anchor.get("name_raw") or "").strip().lower(),

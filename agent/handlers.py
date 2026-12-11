@@ -88,6 +88,11 @@ def _mouse_menu(context):
         dragging=bool(context.user_data.get("mouse_dragging")))
 
 
+def _mouse_settings_menu(context):
+    return menus.mouse_settings_menu(
+        step=_mouse_step(_cfg or {}), speed=_mouse_speed(_cfg or {}))
+
+
 def _auto_clean(cfg):
     return bool(cfg.get("auto_clean_chat", True))
 
@@ -658,7 +663,8 @@ def register(app, cfg):
         items = smart_scan.top_items(page)
         # Badges for EVERY spot, numbered globally (1..N): typing a
         # number taps that exact spot, buttons show only the top 10.
-        markers = [(i + 1, it["rect"], it["is_field"])
+        markers = [(i + 1, it["rect"], it["is_field"],
+                    bool(it.get("desktop")))
                    for i, it in enumerate(elements)]
         try:
             data = await asyncio.to_thread(
@@ -1050,11 +1056,14 @@ def register(app, cfg):
                                 f"❌ {_esc(a['name'])} could not be opened: {_esc(e)}",
                                 _main_markup())
 
-            elif data == "apps_close":
+            elif data == "apps_close" or \
+                    data.startswith("apps_close_page:"):
+                page = int(data.split(":")[1]) \
+                    if data.startswith("apps_close_page:") else 0
                 apps = context.user_data.get("apps", [])
                 await _show(bot, chat_id,
                             "⏹ <b>Close an app</b> — tap to close:",
-                            menus.apps_close_menu(apps))
+                            menus.apps_close_menu(apps, page))
 
             elif data.startswith("app_close_ask:"):
                 idx = int(data.split(":")[1])
@@ -1075,7 +1084,9 @@ def register(app, cfg):
                 _post_action_refresh(bot, chat_id)
 
             # ---------------- Scripts ----------------
-            elif data == "scripts":
+            elif data == "scripts" or data.startswith("scripts_page:"):
+                page = int(data.split(":")[1]) \
+                    if data.startswith("scripts_page:") else 0
                 items = tasks.list_all_scripts(cfg)
                 context.user_data["script_items"] = items
                 if not items:
@@ -1087,7 +1098,8 @@ def register(app, cfg):
                 else:
                     await _show(bot, chat_id,
                                 "🐍 <b>Scripts</b> — tap to run:",
-                                menus.scripts_menu([i[0] for i in items]))
+                                menus.scripts_menu(
+                                    [i[0] for i in items], page))
 
             elif data.startswith("script:"):
                 idx = int(data.split(":")[1])
@@ -1126,12 +1138,15 @@ def register(app, cfg):
                                 f"❌ Could not start <b>{_esc(label)}</b>: {_esc(e)}",
                                 _main_markup())
 
-            elif data == "scripts_running":
+            elif data == "scripts_running" or \
+                    data.startswith("scripts_running_page:"):
+                page = int(data.split(":")[1]) \
+                    if data.startswith("scripts_running_page:") else 0
                 running = tasks.list_running()
                 await _show(bot, chat_id,
                             "▶️ <b>Running Scripts</b>" if running else
                             "▶️ <b>Running Scripts</b>\nNothing is running now.",
-                            menus.running_scripts_menu(running))
+                            menus.running_scripts_menu(running, page))
 
             elif data.startswith("script_stop:"):
                 sid = int(data.split(":")[1])
@@ -1180,8 +1195,13 @@ def register(app, cfg):
 
             elif data == "keys":
                 await _show(bot, chat_id,
-                            "🎮 <b>D-Pad + Keys</b> — navigate like a controller:",
+                            "🎮 <b>D-Pad</b> — navigate like a controller:",
                             menus.keys_menu())
+
+            elif data == "keys_more":
+                await _show(bot, chat_id,
+                            "➕ <b>More Keys</b> — media, volume, Ctrl:",
+                            menus.keys_more_menu())
 
             elif data == "shortcuts" or data.startswith("shortcuts_page:"):
                 page = int(data.split(":")[1]) \
@@ -1213,25 +1233,31 @@ def register(app, cfg):
                     "🖱️ <b>Mouse Pad</b> — red circle = cursor 👆\n"
                     "Tap a direction to glide there (same direction "
                     "again = faster 🚀), centre = Click.\n"
-                    "Pick step size + speed below; 🔒 Drag Lock "
-                    "holds the button so directions drag things.",
+                    "Step/speed/scroll live in ⚙️ Mouse Settings; "
+                    "🔒 Drag Lock holds the button to drag things.",
                     _mouse_menu(context))
+
+            elif data == "mouse_settings":
+                await _show(bot, chat_id,
+                            "⚙️ <b>Mouse Settings</b> — step size, "
+                            "glide speed, scroll, zones:",
+                            _mouse_settings_menu(context))
 
             elif data.startswith("mstep:"):
                 cfg["mouse_step"] = int(data.split(":")[1])
                 save_config(cfg)
                 await _show(bot, chat_id,
-                            f"🖱️ <b>Mouse Pad</b> — step "
+                            f"⚙️ <b>Mouse Settings</b> — step "
                             f"<b>{cfg['mouse_step']}px</b> per tap 👆",
-                            _mouse_menu(context))
+                            _mouse_settings_menu(context))
 
             elif data.startswith("mspeed:"):
                 cfg["mouse_speed"] = data.split(":")[1]
                 save_config(cfg)
                 await _show(bot, chat_id,
-                            f"🖱️ <b>Mouse Pad</b> — glide speed "
+                            f"⚙️ <b>Mouse Settings</b> — glide speed "
                             f"<b>{cfg['mouse_speed']}</b> 👆",
-                            _mouse_menu(context))
+                            _mouse_settings_menu(context))
 
             elif data == "mdrag":
                 if context.user_data.get("mouse_dragging"):
@@ -1334,12 +1360,21 @@ def register(app, cfg):
                                 f"👆 <b>Click by Name</b>\n{_esc(err)}",
                                 _mouse_menu(context))
                 else:
+                    context.user_data["click_groups"] = groups
                     await _show(
                         bot, chat_id,
                         f"👆 <b>Click by Name</b> — tap a name, it gets "
                         f"clicked on the PC.\n🪟 Front window: "
                         f"<b>{_esc(title or 'unknown')}</b>",
                         menus.click_name_menu(groups))
+
+            elif data.startswith("click_name_page:"):
+                page = int(data.split(":")[1])
+                await _show(bot, chat_id,
+                            "👆 <b>Click by Name</b> — tap a name:",
+                            menus.click_name_menu(
+                                context.user_data.get("click_groups", []),
+                                page))
 
             elif data == "click_search":
                 context.user_data["awaiting"] = "click_search"
@@ -1363,18 +1398,24 @@ def register(app, cfg):
                 _post_action_refresh(bot, chat_id, delay=1)
 
             # ---------------- Windows (corner controls) ----------------
-            elif data == "windows":
-                wins = await asyncio.to_thread(window_control.list_windows)
-                context.user_data["windows"] = wins
+            elif data == "windows" or data.startswith("windows_page:"):
+                page = int(data.split(":")[1]) \
+                    if data.startswith("windows_page:") else 0
+                if data == "windows":
+                    wins = await asyncio.to_thread(
+                        window_control.list_windows)
+                    context.user_data["windows"] = wins
+                else:
+                    wins = context.user_data.get("windows", [])
                 front = window_control.foreground_title()
                 await _show(
                     bot, chat_id,
                     f"🪟 <b>Windows</b>\nFront: <b>{_esc(front or '—')}</b>\n"
-                    "Top buttons control the front window (like its "
-                    "corner ➖ 🗖 ✖️). Tap a window name to bring it front:",
+                    "Top buttons control the front window. "
+                    "Tap a window name to bring it front:",
                     menus.windows_menu(
                         wins, front,
-                        window_control.is_maximized_foreground()))
+                        window_control.is_maximized_foreground(), page))
 
             elif data.startswith("win_focus:"):
                 idx = int(data.split(":")[1])
@@ -1465,6 +1506,19 @@ def register(app, cfg):
                 await _show(bot, chat_id,
                             "⚙️ <b>Top Processes</b> (by RAM) — tap to close:",
                             menus.list_menu(labels, "proc", back="system"))
+
+            elif data.startswith("list_page:"):
+                _lp, prefix, page_s, back = data.split(":", 3)
+                if prefix == "proc":
+                    labels = [f"{name} · {mem} MB" for _, name, mem
+                              in context.user_data.get("procs", [])]
+                    title = "⚙️ <b>Top Processes</b> (by RAM) — tap to close:"
+                else:
+                    labels = [f["name"] for f in cfg.get("files", [])]
+                    title = "📁 <b>Files / Folders</b> — tap to open:"
+                await _show(bot, chat_id, title,
+                            menus.list_menu(labels, prefix, back=back,
+                                            page=int(page_s)))
 
             elif data.startswith("proc:"):
                 idx = int(data.split(":")[1])
@@ -1982,6 +2036,7 @@ def register(app, cfg):
             _post_action_refresh(context.bot, chat_id, delay=3)
         elif mode == "click_search" and text:
             groups = ui_click.search_cached(text)
+            context.user_data["click_groups"] = groups
             if not groups:
                 await _show(context.bot, chat_id,
                             f"🔍 Nothing matching <b>{_esc(text)}</b> in "

@@ -3,6 +3,13 @@
 The card is ONE photo message: live screen on top, buttons below.
 Navigation only swaps the keyboard (edit_reply_markup) + caption, so
 the screen photo on top never disappears.
+
+v3.9 COMPACT MENUS: every keyboard is at most ~5 rows so the PC
+screen photo stays big and visible on the phone. Extras that used
+to stack into giant keyboards (mouse step/speed/scroll/zone, D-Pad
+media keys, long app/window/name lists) now live on sub-pages or
+paginated lists - every function is still reachable, nothing was
+removed.
 """
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -13,10 +20,29 @@ def _back():
     return [B("⬅️ Back", callback_data="menu")]
 
 
+def _rows(items, per_row):
+    """Chunk a flat button list into rows of `per_row`."""
+    return [items[i:i + per_row]
+            for i in range(0, len(items), per_row)]
+
+
+def _page_nav(page, pages, prefix):
+    nav = []
+    if page > 0:
+        nav.append(B("⬅️ Prev", callback_data=f"{prefix}:{page - 1}"))
+    if page < pages - 1:
+        nav.append(B("Next ➡️", callback_data=f"{prefix}:{page + 1}"))
+    return nav
+
+
+def _clamp_page(page, pages):
+    return max(0, min(page, max(1, pages) - 1))
+
+
 def main_card(live_on=True, update_version=None):
-    """Simple main card (v3.8 redesign): few buttons only, so the
-    PC screen photo shows BIG. Everything else lives in More.
-    Update button still sits FIRST when an update is known."""
+    """Simple main card: few buttons only, so the PC screen photo
+    shows BIG. Everything else lives in More. Update button still
+    sits FIRST when an update is known."""
     live_btn = (B("🔴 Live ON", callback_data="live_toggle")
                 if live_on else
                 B("⚪ Live OFF", callback_data="live_toggle"))
@@ -35,27 +61,28 @@ def main_card(live_on=True, update_version=None):
     return InlineKeyboardMarkup(rows)
 
 
-# v3.5: shortcut buttons, 10 per page, most-used first.
+# Shortcuts, 10 per page, most-used first (v3.5). v3.9: 3 compact
+# columns so a page is 4 rows + one nav/back row.
 SHORTCUTS = [
-    ("📌 Ctrl+V Paste", "hotkey:ctrl+v"),
-    ("📋 Ctrl+C Copy", "hotkey:ctrl+c"),
-    ("↩️ Ctrl+Z Undo", "hotkey:ctrl+z"),
-    ("🗂️ Win+V Clipboard", "hotkey:win+v"),
-    ("✂️ Ctrl+X Cut", "hotkey:ctrl+x"),
-    ("☑️ Ctrl+A All", "hotkey:ctrl+a"),
-    ("💾 Ctrl+S Save", "hotkey:ctrl+s"),
-    ("🔀 Alt+Tab Switch", "hotkey:alt+tab"),
-    ("🖥️ Win+D Desktop", "hotkey:win+d"),
+    ("📌 Ctrl+V", "hotkey:ctrl+v"),
+    ("📋 Ctrl+C", "hotkey:ctrl+c"),
+    ("↩️ Ctrl+Z", "hotkey:ctrl+z"),
+    ("🗂️ Win+V Clip", "hotkey:win+v"),
+    ("✂️ Ctrl+X", "hotkey:ctrl+x"),
+    ("☑️ Ctrl+A", "hotkey:ctrl+a"),
+    ("💾 Ctrl+S", "hotkey:ctrl+s"),
+    ("🔀 Alt+Tab", "hotkey:alt+tab"),
+    ("🖥️ Win+D", "hotkey:win+d"),
     ("Esc", "key:esc"),
     ("⏎ Enter", "key:enter"),
     ("Tab", "key:tab"),
-    ("🔍 Ctrl+F Find", "hotkey:ctrl+f"),
-    ("➕ Ctrl+T New Tab", "hotkey:ctrl+t"),
-    ("✖️ Ctrl+W Close Tab", "hotkey:ctrl+w"),
-    ("📁 Win+E Explorer", "hotkey:win+e"),
-    ("🔒 Win+L Lock", "hotkey:win+l"),
-    ("❌ Alt+F4 Close", "hotkey:alt+f4"),
-    ("⚙️ Ctrl+Shift+Esc", "hotkey:ctrl+shift+esc"),
+    ("🔍 Ctrl+F", "hotkey:ctrl+f"),
+    ("➕ Ctrl+T", "hotkey:ctrl+t"),
+    ("✖️ Ctrl+W", "hotkey:ctrl+w"),
+    ("📁 Win+E", "hotkey:win+e"),
+    ("🔒 Win+L", "hotkey:win+l"),
+    ("❌ Alt+F4", "hotkey:alt+f4"),
+    ("⚙️ Task Mgr", "hotkey:ctrl+shift+esc"),
     ("📷 PrtSc", "key:printscreen"),
 ]
 SHORTCUTS_PAGE_SIZE = 10
@@ -64,41 +91,28 @@ SHORTCUTS_PAGE_SIZE = 10
 def shortcuts_menu(page=0):
     pages = max(1, (len(SHORTCUTS) + SHORTCUTS_PAGE_SIZE - 1)
                 // SHORTCUTS_PAGE_SIZE)
-    page = max(0, min(page, pages - 1))
+    page = _clamp_page(page, pages)
     items = SHORTCUTS[page * SHORTCUTS_PAGE_SIZE:
                       (page + 1) * SHORTCUTS_PAGE_SIZE]
-    rows, row = [], []
-    for label, cb in items:
-        row.append(B(label, callback_data=cb))
-        if len(row) == 2:
-            rows.append(row); row = []
-    if row:
-        rows.append(row)
-    nav = []
-    if page > 0:
-        nav.append(B("⬅️ Prev", callback_data=f"shortcuts_page:{page - 1}"))
-    if page < pages - 1:
-        nav.append(B("Next ➡️", callback_data=f"shortcuts_page:{page + 1}"))
-    if nav:
-        rows.append(nav)
-    rows.append(_back())
+    rows = _rows([B(label, callback_data=cb) for label, cb in items], 3)
+    rows.append(_page_nav(page, pages, "shortcuts_page") + _back())
     return InlineKeyboardMarkup(rows)
 
 
 def more_menu(live_on=True):
-    """Everything secondary, grouped cleanly (v3.8)."""
+    """Everything secondary, 3 compact columns (v3.9)."""
     return InlineKeyboardMarkup([
         [B("🚀 Apps", callback_data="apps"),
-         B("🌐 Browser", callback_data="browser")],
-        [B("📱 This App", callback_data="this_app"),
-         B("🎮 D-Pad", callback_data="keys")],
-        [B("🪟 Windows", callback_data="windows"),
+         B("🌐 Browser", callback_data="browser"),
+         B("📱 This App", callback_data="this_app")],
+        [B("🎮 D-Pad", callback_data="keys"),
+         B("🪟 Windows", callback_data="windows"),
          B("🔍 Zoom", callback_data="zoom_menu")],
         [B("🧭 Navigate", callback_data="navigate"),
-         B("🐍 Scripts", callback_data="scripts")],
-        [B("🖥️ System", callback_data="system"),
-         B("🔌 Power", callback_data="power")],
-        [B("🔧 Settings", callback_data="settings"),
+         B("🐍 Scripts", callback_data="scripts"),
+         B("🖥️ System", callback_data="system")],
+        [B("🔌 Power", callback_data="power"),
+         B("🔧 Settings", callback_data="settings"),
          B("⬆️ Update", callback_data="update")],
         _back(),
     ])
@@ -107,20 +121,14 @@ def more_menu(live_on=True):
 ZOOM_LABELS = [("full", "🖥️ Full"), ("top", "⬆️ Top"),
                ("bottom", "⬇️ Bottom"), ("left", "⬅️ Left"),
                ("right", "➡️ Right"), ("center", "🎯 Center"),
-               ("window", "🪟 Window only")]
+               ("window", "🪟 Window")]
 
 
 def zoom_menu(current="full"):
-    rows, row = [], []
-    for key, label in ZOOM_LABELS:
-        mark = "✅ " if key == current else ""
-        row.append(B(mark + label, callback_data=f"zoom:{key}"))
-        if len(row) == 2:
-            rows.append(row); row = []
-    if row:
-        rows.append(row)
-    rows.append(_back())
-    return InlineKeyboardMarkup(rows)
+    btns = [B(("✅ " if key == current else "") + label,
+              callback_data=f"zoom:{key}")
+            for key, label in ZOOM_LABELS]
+    return InlineKeyboardMarkup(_rows(btns, 3) + [_back()])
 
 
 def type_menu():
@@ -150,32 +158,33 @@ def error_menu():
 
 
 def browser_app_menu():
+    """Compact (v3.9): all browser actions in 5 rows."""
     return InlineKeyboardMarkup([
-        [B("✅ Search / Enter", callback_data="enter_ok")],
-        [B("🔗 Address Bar", callback_data="ctx:b_addr"),
-         B("🔍 Find in Page", callback_data="ctx:b_find")],
+        [B("✅ Enter", callback_data="enter_ok"),
+         B("🔗 Address", callback_data="ctx:b_addr"),
+         B("🔍 Find", callback_data="ctx:b_find")],
         [B("⬅️ Back", callback_data="ctx:b_back"),
-         B("➡️ Forward", callback_data="ctx:b_fwd"),
+         B("➡️ Fwd", callback_data="ctx:b_fwd"),
          B("🔄 Reload", callback_data="ctx:b_reload")],
         [B("➕ New Tab", callback_data="ctx:b_newtab"),
-         B("✖️ Close Tab", callback_data="ctx:b_closetab")],
-        [B("⬅️ Prev Tab", callback_data="ctx:b_prevtab"),
+         B("✖️ Close Tab", callback_data="ctx:b_closetab"),
+         B("⬅️ Prev Tab", callback_data="ctx:b_prevtab"),
          B("➡️ Next Tab", callback_data="ctx:b_nexttab")],
-        [B("➖ Page Zoom -", callback_data="ctx:b_zoomout"),
-         B("➕ Page Zoom +", callback_data="ctx:b_zoomin"),
-         B("⭐ Bookmarks Bar", callback_data="ctx:b_bookmarks")],
-        [B("🎯 Smart Scan", callback_data="smart_scan"),
-         B("👆 Click by Name", callback_data="click_name")],
-        [B("⌨️ Type Text", callback_data="type_text")],
-        _back(),
+        [B("➖ Zoom -", callback_data="ctx:b_zoomout"),
+         B("➕ Zoom +", callback_data="ctx:b_zoomin"),
+         B("⭐ Bookmarks", callback_data="ctx:b_bookmarks")],
+        [B("🎯 Scan", callback_data="smart_scan"),
+         B("👆 By Name", callback_data="click_name"),
+         B("⌨️ Type", callback_data="type_text")] + _back(),
     ])
 
 
 def explorer_app_menu():
+    """Compact (v3.9): all Explorer actions in 5 rows."""
     return InlineKeyboardMarkup([
-        [B("✅ Enter / Open", callback_data="enter_ok")],
-        [B("⬅️ Back", callback_data="ctx:e_back"),
-         B("⬆️ Up Folder", callback_data="ctx:e_up"),
+        [B("✅ Open", callback_data="enter_ok"),
+         B("⬅️ Back", callback_data="ctx:e_back"),
+         B("⬆️ Up", callback_data="ctx:e_up"),
          B("📍 Address", callback_data="ctx:e_addr")],
         [B("📁 Downloads", callback_data="nav:folder:Downloads"),
          B("📁 Desktop", callback_data="nav:folder:Desktop"),
@@ -185,11 +194,10 @@ def explorer_app_menu():
          B("🗑️ Delete", callback_data="ctx:e_delete_ask")],
         [B("📋 Copy", callback_data="ctx:e_copy"),
          B("📌 Paste", callback_data="ctx:e_paste"),
-         B("👆 Click by Name", callback_data="click_name")],
-        [B("🎯 Smart Scan", callback_data="smart_scan"),
-         B("🎮 D-Pad", callback_data="keys")],
-        [B("⌨️ Type Text", callback_data="type_text")],
-        _back(),
+         B("👆 By Name", callback_data="click_name")],
+        [B("🎯 Scan", callback_data="smart_scan"),
+         B("🎮 D-Pad", callback_data="keys"),
+         B("⌨️ Type", callback_data="type_text")] + _back(),
     ])
 
 
@@ -201,7 +209,7 @@ def generic_app_menu():
          B("✖️ Close", callback_data="win_close_ask")],
         [B("🎯 Smart Scan", callback_data="smart_scan"),
          B("👆 Click by Name", callback_data="click_name")],
-        [B("⌨️ Type Text", callback_data="type_text"),
+        [B("⌨️ Type", callback_data="type_text"),
          B("🎮 D-Pad", callback_data="keys"),
          B("🖱️ Mouse", callback_data="mouse")],
         _back(),
@@ -217,83 +225,69 @@ def stopped_card():
     ])
 
 
-APPS_PAGE_SIZE = 14     # 7 rows of 2
-PROJECTS_PAGE_SIZE = 14
-
-
-def _page_nav(page, pages, prefix):
-    nav = []
-    if page > 0:
-        nav.append(B("⬅️ Prev", callback_data=f"{prefix}:{page - 1}"))
-    if page < pages - 1:
-        nav.append(B("Next ➡️", callback_data=f"{prefix}:{page + 1}"))
-    return nav
+# v3.9: smaller pages so keyboards stay ~5 rows; paging covers all.
+APPS_PAGE_SIZE = 6       # 3 rows of 2 + 2 control rows
+PROJECTS_PAGE_SIZE = 6
+LIST_PAGE_SIZE = 6
 
 
 def apps_menu(apps, page=0, pages=1):
-    """One tap opens the app. Paged; Refresh rescans the PC (v3.0)."""
-    rows, row = [], []
+    """One tap opens the app. Paged; Refresh rescans the PC."""
+    page = _clamp_page(page, pages)
     start = page * APPS_PAGE_SIZE
+    btns = []
     for i, a in enumerate(apps[start:start + APPS_PAGE_SIZE], start):
         dot = "🟢" if a.get("running") else "⚪"
         label = a["name"] if len(a["name"]) <= 24 else a["name"][:23] + "…"
-        row.append(B(f"{a.get('emoji','🚀')} {label} {dot}",
-                     callback_data=f"app:{i}"))
-        if len(row) == 2:
-            rows.append(row)
-            row = []
-    if row:
-        rows.append(row)
-    nav = _page_nav(page, pages, "apps_page")
-    if nav:
-        rows.append(nav)
-    rows.append([B("🔄 Refresh Apps", callback_data="apps_refresh"),
-                 B("🐍 Python Projects", callback_data="projects")])
-    rows.append([B("⏹️ Close an app", callback_data="apps_close")])
-    rows.append(_back())
+        btns.append(B(f"{a.get('emoji','🚀')} {label} {dot}",
+                      callback_data=f"app:{i}"))
+    rows = _rows(btns, 2)
+    rows.append(_page_nav(page, pages, "apps_page")
+                + [B("🔄 Refresh", callback_data="apps_refresh")])
+    rows.append([B("🐍 Projects", callback_data="projects"),
+                 B("⏹️ Close app", callback_data="apps_close")] + _back())
     return InlineKeyboardMarkup(rows)
 
 
 def projects_menu(projects, page=0, pages=1):
     """Python projects: tap runs the entry file in background."""
-    rows, row = [], []
+    page = _clamp_page(page, pages)
     start = page * PROJECTS_PAGE_SIZE
+    btns = []
     for i, p in enumerate(projects[start:start + PROJECTS_PAGE_SIZE], start):
         label = p["name"] if len(p["name"]) <= 24 else p["name"][:23] + "…"
-        row.append(B(f"🐍 {label}", callback_data=f"project:{i}"))
-        if len(row) == 2:
-            rows.append(row)
-            row = []
-    if row:
-        rows.append(row)
-    nav = _page_nav(page, pages, "projects_page")
-    if nav:
-        rows.append(nav)
-    rows.append([B("🔄 Refresh Projects", callback_data="projects_refresh"),
-                 B("🚀 Apps", callback_data="apps")])
-    rows.append(_back())
+        btns.append(B(f"🐍 {label}", callback_data=f"project:{i}"))
+    rows = _rows(btns, 2)
+    rows.append(_page_nav(page, pages, "projects_page")
+                + [B("🔄 Refresh", callback_data="projects_refresh")])
+    rows.append([B("🚀 Apps", callback_data="apps")] + _back())
     return InlineKeyboardMarkup(rows)
 
 
-def apps_close_menu(apps):
-    rows = [[B(f"⏹ {a['name']}", callback_data=f"app_close_ask:{i}")]
-            for i, a in enumerate(apps) if a.get("running")]
-    if not rows:
-        rows = [[B("(no listed app is running)", callback_data="apps")]]
-    rows.append([B("⬅️ Back", callback_data="apps")])
+def apps_close_menu(apps, page=0):
+    running = [(i, a) for i, a in enumerate(apps) if a.get("running")]
+    pages = max(1, (len(running) + LIST_PAGE_SIZE - 1) // LIST_PAGE_SIZE)
+    page = _clamp_page(page, pages)
+    chunk = running[page * LIST_PAGE_SIZE:(page + 1) * LIST_PAGE_SIZE]
+    btns = [B(f"⏹ {a['name']}", callback_data=f"app_close_ask:{i}")
+            for i, a in chunk]
+    rows = _rows(btns, 2) if btns else [
+        [B("(no listed app is running)", callback_data="apps")]]
+    rows.append(_page_nav(page, pages, "apps_close_page")
+                + [B("⬅️ Back", callback_data="apps")])
     return InlineKeyboardMarkup(rows)
 
 
-def scripts_menu(labels):
-    rows, row = [], []
-    for i, label in enumerate(labels):
-        row.append(B(f"▶️ {label}", callback_data=f"script:{i}"))
-        if len(row) == 2:
-            rows.append(row)
-            row = []
-    if row:
-        rows.append(row)
-    rows.append([B("▶️ Running Scripts", callback_data="scripts_running")])
+def scripts_menu(labels, page=0):
+    pages = max(1, (len(labels) + LIST_PAGE_SIZE - 1) // LIST_PAGE_SIZE)
+    page = _clamp_page(page, pages)
+    start = page * LIST_PAGE_SIZE
+    btns = [B(f"▶️ {label}", callback_data=f"script:{i}")
+            for i, label in enumerate(
+                labels[start:start + LIST_PAGE_SIZE], start)]
+    rows = _rows(btns, 2)
+    rows.append(_page_nav(page, pages, "scripts_page")
+                + [B("▶️ Running", callback_data="scripts_running")])
     rows.append(_back())
     return InlineKeyboardMarkup(rows)
 
@@ -309,11 +303,11 @@ QUICK_SITES = [
 def browser_menu():
     return InlineKeyboardMarkup([
         [B(QUICK_SITES[0][0], callback_data="url:google"),
-         B(QUICK_SITES[1][0], callback_data="url:youtube")],
-        [B(QUICK_SITES[2][0], callback_data="url:facebook"),
+         B(QUICK_SITES[1][0], callback_data="url:youtube"),
+         B(QUICK_SITES[2][0], callback_data="url:facebook"),
          B(QUICK_SITES[3][0], callback_data="url:gmail")],
         [B("🔗 Custom URL", callback_data="url_custom"),
-         B("🌐 Chrome + address bar", callback_data="nav:chrome_addr")],
+         B("🌐 Chrome + address", callback_data="nav:chrome_addr")],
         [B("➕ New Tab", callback_data="nav:tab_new"),
          B("✖️ Close Tab", callback_data="nav:tab_close"),
          B("🔗 Address Bar", callback_data="nav:tab_address")],
@@ -322,7 +316,8 @@ def browser_menu():
 
 
 def keys_menu():
-    """Controller-style D-pad + shortcuts."""
+    """Compact D-pad (v3.9): pad + essentials; media/volume/Ctrl
+    combos live on the More Keys sub-page."""
     E = B("·", callback_data="noop")
     return InlineKeyboardMarkup([
         [E, B("⬆️", callback_data="key:up"), E],
@@ -334,6 +329,13 @@ def keys_menu():
          B("Tab", callback_data="key:tab"),
          B("Space", callback_data="key:space"),
          B("⌫ Back", callback_data="key:backspace")],
+        [B("➕ More Keys", callback_data="keys_more")] + _back(),
+    ])
+
+
+def keys_more_menu():
+    """D-Pad extras sub-page (v3.9): nothing removed, just moved."""
+    return InlineKeyboardMarkup([
         [B("Alt+Tab", callback_data="hotkey:alt+tab"),
          B("Win", callback_data="key:win"),
          B("F5 Refresh", callback_data="key:f5")],
@@ -347,8 +349,8 @@ def keys_menu():
         [B("⏮️ Prev", callback_data="key:prevtrack"),
          B("▶️ Play/Pause", callback_data="key:playpause"),
          B("⏭️ Next", callback_data="key:nexttrack")],
-        [B("⚡ All Shortcuts", callback_data="shortcuts")],
-        _back(),
+        [B("⚡ Shortcuts", callback_data="shortcuts"),
+         B("⬅️ D-Pad", callback_data="keys")],
     ])
 
 
@@ -359,17 +361,15 @@ MOUSE_SPEEDS = ("slow", "normal", "fast")
 
 
 def mouse_menu(step=40, speed="normal", dragging=False):
-    """Smart gesture mouse pad (v3.4).
+    """Compact gesture mouse pad (v3.9).
 
-    8-direction pad moving `step` px per tap with a smooth glide;
-    repeated same-direction taps accelerate. Step size and glide
-    speed are selectable and remembered. Centre = Click. Drag
-    lock holds the left button so direction taps drag things.
+    3x3 direction pad + Click, one Double/Right/Drag row, then
+    Settings/Back - 5 rows total so the PC screen stays visible.
+    Step size, glide speed, scroll, zones, repeat and Click by
+    Name live on the Mouse Settings sub-page.
     """
     if step not in MOUSE_STEPS:
         step = 40
-    if speed not in MOUSE_SPEEDS:
-        speed = "normal"
     d = step
     diag = max(1, int(step * 0.72))
     rows = [
@@ -382,37 +382,54 @@ def mouse_menu(step=40, speed="normal", dragging=False):
         [B("↙️", callback_data=f"nudge:{-diag}:{diag}"),
          B("⬇️", callback_data=f"nudge:0:{d}"),
          B("↘️", callback_data=f"nudge:{diag}:{diag}")],
-        [B(f"{'✅ ' if n == step else ''}{MOUSE_STEP_LABELS[n]}",
-           callback_data=f"mstep:{n}") for n in MOUSE_STEPS],
-        [B(f"{'✅ ' if sp == speed else ''}🐢 Slow" if sp == "slow"
-           else f"{'✅ ' if sp == speed else ''}🚶 Normal" if sp == "normal"
-           else f"{'✅ ' if sp == speed else ''}🚀 Fast",
-           callback_data=f"mspeed:{sp}") for sp in MOUSE_SPEEDS],
         [B("🖱️🖱️ Double", callback_data="click:double"),
          B("🖱️ Right", callback_data="click:right"),
-         B("🔓 Release Drag" if dragging else "🔒 Drag Lock",
+         B("🔓 Release" if dragging else "🔒 Drag Lock",
            callback_data="mdrag")],
-        [B("↻ Repeat ×3", callback_data="mrepeat:3"),
-         B("↻ Repeat ×5", callback_data="mrepeat:5"),
-         B("👆 Click by Name", callback_data="click_name")],
-        [B("⬆️ Scroll Up", callback_data="scroll:up"),
-         B("⬇️ Scroll Down", callback_data="scroll:down")],
-        [B("↖️ Zone", callback_data="zone:00"),
-         B("⏺️ Centre", callback_data="zone:11"),
-         B("↘️ Zone", callback_data="zone:22")],
-        _back(),
+        [B("⚙️ Mouse Settings", callback_data="mouse_settings")]
+        + _back(),
     ]
     return InlineKeyboardMarkup(rows)
 
 
-def running_scripts_menu(running):
-    rows = [[B(f"⏹️ Stop: {label} ({int(secs)}s)",
-                callback_data=f"script_stop:{sid}")]
-            for sid, label, secs in running]
+def mouse_settings_menu(step=40, speed="normal"):
+    """Mouse extras sub-page (v3.9): step/speed/scroll/zone/repeat."""
+    if step not in MOUSE_STEPS:
+        step = 40
+    if speed not in MOUSE_SPEEDS:
+        speed = "normal"
+    speed_labels = {"slow": "🐢 Slow", "normal": "🚶 Normal",
+                    "fast": "🚀 Fast"}
+    return InlineKeyboardMarkup([
+        [B(f"{'✅ ' if n == step else ''}{MOUSE_STEP_LABELS[n]}",
+           callback_data=f"mstep:{n}") for n in MOUSE_STEPS],
+        [B(f"{'✅ ' if sp == speed else ''}{speed_labels[sp]}",
+           callback_data=f"mspeed:{sp}") for sp in MOUSE_SPEEDS],
+        [B("⬆️ Scroll", callback_data="scroll:up"),
+         B("⬇️ Scroll", callback_data="scroll:down"),
+         B("↻ ×3", callback_data="mrepeat:3"),
+         B("↻ ×5", callback_data="mrepeat:5")],
+        [B("↖️ Zone", callback_data="zone:00"),
+         B("⏺️ Centre", callback_data="zone:11"),
+         B("↘️ Zone", callback_data="zone:22"),
+         B("👆 By Name", callback_data="click_name")],
+        [B("⬅️ Mouse Pad", callback_data="mouse")],
+    ])
+
+
+def running_scripts_menu(running, page=0):
+    pages = max(1, (len(running) + LIST_PAGE_SIZE - 1) // LIST_PAGE_SIZE)
+    page = _clamp_page(page, pages)
+    chunk = running[page * LIST_PAGE_SIZE:(page + 1) * LIST_PAGE_SIZE]
+    btns = [B(f"⏹️ {label[:18]} ({int(secs)}s)",
+              callback_data=f"script_stop:{sid}")
+            for sid, label, secs in chunk]
+    rows = _rows(btns, 2)
     if not rows:
         rows = [[B("(no script is running)", callback_data="scripts")]]
-    rows.append([B("🔄 Refresh list", callback_data="scripts_running")])
-    rows.append([B("⬅️ Back", callback_data="scripts")])
+    rows.append(_page_nav(page, pages, "scripts_running_page")
+                + [B("🔄 Refresh", callback_data="scripts_running"),
+                   B("⬅️ Back", callback_data="scripts")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -437,20 +454,19 @@ def power_menu():
 
 
 def settings_menu(interval, auto_clean=True, live_on=True):
+    """Compact (v3.9): grouped into 5 rows."""
     return InlineKeyboardMarkup([
-        [B(f"⏱ Still-screen heartbeat: {interval}s",
-           callback_data="interval_menu"),
-         B("🔍 Zoom view", callback_data="zoom_menu")],
-        [B("🔴 Live: ON — tap to stop" if live_on
-           else "⚪ Live: OFF — tap to start",
-           callback_data="live_toggle"),
-         B("📸 SS Screenshot", callback_data="ss")],
-        [B("📦 Fix / Install Packages", callback_data="fix_packages")],
+        [B(f"💓 Heartbeat {interval}s", callback_data="interval_menu"),
+         B("🔍 Zoom", callback_data="zoom_menu"),
+         B("🔴 Live ON" if live_on else "⚪ Live OFF",
+           callback_data="live_toggle")],
+        [B("📸 Screenshot", callback_data="ss"),
+         B("📦 Fix Packages", callback_data="fix_packages")],
         [B("⬆️ Update Check", callback_data="update"),
          B("🧹 Clean Chat", callback_data="clean_chat")],
-        [B(f"🧼 Auto-clean chat: {'ON' if auto_clean else 'OFF'}",
-           callback_data="auto_clean_toggle")],
-        [B("🛑 Stop Agent", callback_data="stop_agent")],
+        [B(f"🧼 Auto-clean: {'ON' if auto_clean else 'OFF'}",
+           callback_data="auto_clean_toggle"),
+         B("🛑 Stop Agent", callback_data="stop_agent")],
         _back(),
     ])
 
@@ -465,8 +481,8 @@ def deps_retry_menu(retry_callback="fix_packages", back="menu"):
 
 
 def interval_menu(current):
-    """v3.5 variable refresh: movement always sends instantly;
-    this only sets how often a STILL screen sends a heartbeat."""
+    """Variable refresh: movement always sends instantly; this only
+    sets how often a STILL screen sends a heartbeat."""
     rows = [[
         B(f"{'✅ ' if current == 8 else ''}💓 Every 8s",
           callback_data="interval:8"),
@@ -486,10 +502,23 @@ def confirm_menu(action, label="✅ Yes, do it", back="menu"):
     ])
 
 
-def list_menu(items, prefix, back="menu"):
-    rows = [[B(label, callback_data=f"{prefix}:{i}")]
-            for i, label in enumerate(items)]
-    rows.append([B("⬅️ Back", callback_data=back)])
+def list_menu(items, prefix, back="menu", page=0):
+    """Paginated generic list (v3.9): 6 per page, 2 columns."""
+    pages = max(1, (len(items) + LIST_PAGE_SIZE - 1) // LIST_PAGE_SIZE)
+    page = _clamp_page(page, pages)
+    start = page * LIST_PAGE_SIZE
+    btns = [B(label, callback_data=f"{prefix}:{i}")
+            for i, label in enumerate(
+                items[start:start + LIST_PAGE_SIZE], start)]
+    rows = _rows(btns, 2)
+    nav = []
+    if page > 0:
+        nav.append(B("⬅️ Prev",
+                     callback_data=f"list_page:{prefix}:{page - 1}:{back}"))
+    if page < pages - 1:
+        nav.append(B("Next ➡️",
+                     callback_data=f"list_page:{prefix}:{page + 1}:{back}"))
+    rows.append(nav + [B("⬅️ Back", callback_data=back)])
     return InlineKeyboardMarkup(rows)
 
 
@@ -502,103 +531,107 @@ def back_menu():
     return InlineKeyboardMarkup([_back()])
 
 
-# --- v2.2: windows, click-by-name groups, navigation paths ---
+WINDOWS_PAGE_SIZE = 2   # titles are long: 1 per row, 2 per page
 
-def windows_menu(windows, foreground_title="", maximized=False):
-    """Corner controls for front window + tap a window to bring it front."""
+
+def windows_menu(windows, foreground_title="", maximized=False, page=0):
+    """Compact (v3.9): front-window controls + paged window list."""
+    pages = max(1, (len(windows) + WINDOWS_PAGE_SIZE - 1)
+                // WINDOWS_PAGE_SIZE)
+    page = _clamp_page(page, pages)
     rows = [
         [B("➖ Minimize", callback_data="win_min"),
          B("🗗 Restore" if maximized else "🗖 Maximize",
            callback_data="win_max"),
          B("✖️ Close", callback_data="win_close_ask")],
-        [B("🖥️ Show Desktop", callback_data="win_desktop"),
+        [B("🖥️ Desktop", callback_data="win_desktop"),
          B("🗂️ Task View", callback_data="win_taskview"),
          B("🔄 Refresh", callback_data="windows")],
     ]
-    for i, (_hwnd, title) in enumerate(windows):
+    start = page * WINDOWS_PAGE_SIZE
+    for i, (_hwnd, title) in enumerate(
+            windows[start:start + WINDOWS_PAGE_SIZE], start):
         mark = "▶️ " if title == foreground_title else ""
         label = title if len(title) <= 42 else title[:41] + "…"
         rows.append([B(f"{mark}{label}", callback_data=f"win_focus:{i}")])
-    rows.append(_back())
+    rows.append(_page_nav(page, pages, "windows_page") + _back())
     return InlineKeyboardMarkup(rows)
 
 
-def click_name_menu(groups):
-    """Grouped, numbered element buttons + refresh/search."""
-    rows = []
-    n = 0
-    for label, entries in groups:
-        rows.append([B(f"— {label} —", callback_data="noop")])
-        row = []
-        for idx, name in entries:
-            n += 1
-            row.append(B(f"{n}. {name}", callback_data=f"click_el:{idx}"))
-            if len(row) == 2:
-                rows.append(row)
-                row = []
-        if row:
-            rows.append(row)
-    rows.append([B("🔄 Refresh list", callback_data="click_name"),
-                 B("🔍 Search by name", callback_data="click_search")])
+CLICK_NAME_PAGE_SIZE = 6
+
+
+def click_name_menu(groups, page=0):
+    """Paginated element buttons (v3.9): flat numbered list, 6/page.
+
+    groups: [(group_label, [(idx, name), ...]), ...] as before;
+    numbering stays global across pages.
+    """
+    flat = [(idx, name) for _label, entries in groups
+            for idx, name in entries]
+    pages = max(1, (len(flat) + CLICK_NAME_PAGE_SIZE - 1)
+                // CLICK_NAME_PAGE_SIZE)
+    page = _clamp_page(page, pages)
+    start = page * CLICK_NAME_PAGE_SIZE
+    btns = []
+    for n, (idx, name) in enumerate(
+            flat[start:start + CLICK_NAME_PAGE_SIZE], start + 1):
+        label = name if len(name) <= 22 else name[:21] + "…"
+        btns.append(B(f"{n}. {label}", callback_data=f"click_el:{idx}"))
+    rows = _rows(btns, 2)
+    if not rows:
+        rows = [[B("(nothing found — Refresh)", callback_data="click_name")]]
+    rows.append(_page_nav(page, pages, "click_name_page")
+                + [B("🔄 Refresh", callback_data="click_name"),
+                   B("🔍 Search", callback_data="click_search")])
     rows.append([B("⬅️ Back", callback_data="mouse")])
     return InlineKeyboardMarkup(rows)
 
 
 def navigate_menu():
-    """One-tap action chains - no mouse needed."""
+    """One-tap action chains, compact (v3.9)."""
     return InlineKeyboardMarkup([
         [B("🌐 Chrome + address bar", callback_data="nav:chrome_addr")],
         [B("📁 Downloads", callback_data="nav:folder:Downloads"),
          B("📁 Desktop", callback_data="nav:folder:Desktop"),
          B("📁 Documents", callback_data="nav:folder:Documents")],
         [B("➕ New Tab", callback_data="nav:tab_new"),
-         B("✖️ Close Tab", callback_data="nav:tab_close")],
+         B("✖️ Close Tab", callback_data="nav:tab_close"),
+         B("🔗 Address", callback_data="nav:tab_address")],
         [B("⬅️ Prev Tab", callback_data="nav:tab_prev"),
-         B("➡️ Next Tab", callback_data="nav:tab_next"),
-         B("🔗 Address Bar", callback_data="nav:tab_address")],
+         B("➡️ Next Tab", callback_data="nav:tab_next")],
         [B("⬅️ Explorer Back", callback_data="nav:exp_back"),
          B("⬆️ Up Folder", callback_data="nav:exp_up"),
-         B("📍 Explorer Address", callback_data="nav:exp_address")],
-        _back(),
+         B("📍 Exp. Address", callback_data="nav:exp_address")] + _back(),
     ])
 
 
-# --- v2.4: Smart Scan touch navigation ---
-
 def scan_menu(items, page=0, pages=1):
-    """v3.0: only the 10 most-likely-needed spots as buttons.
-
-    items: [(global_index, marker_number, name, is_field), ...]
-    Every other spot is tapped by TYPING its marker number.
-    Next/More pages through the ranked list, 10 at a time.
+    """Only the 10 most-likely-needed spots as buttons, compact
+    3-column rows (v3.9). Every other spot is tapped by TYPING its
+    marker number. Next/More pages the ranked list, 10 at a time.
     """
-    rows, row = [], []
+    btns = []
     for idx, number, name, is_field in items:
-        label = name if len(name) <= 20 else name[:19] + "…"
-        icon = "⌨️ " if is_field else ""
-        row.append(B(f"{number} · {icon}{label}",
-                     callback_data=f"scan_tap:{idx}"))
-        if len(row) == 2:
-            rows.append(row)
-            row = []
-    if row:
-        rows.append(row)
+        label = name if len(name) <= 8 else name[:7] + "…"
+        icon = "⌨️" if is_field else ""
+        btns.append(B(f"{number}·{icon}{label}",
+                      callback_data=f"scan_tap:{idx}"))
+    rows = _rows(btns, 4)
     nav = []
     if page > 0:
         nav.append(B("⬅️ Prev", callback_data=f"scan_page:{page - 1}"))
     nav.append(B("🔄 Re-scan", callback_data="smart_scan"))
     if page < pages - 1:
-        nav.append(B("Next / More ➡️",
-                     callback_data=f"scan_page:{page + 1}"))
+        nav.append(B("Next ➡️", callback_data=f"scan_page:{page + 1}"))
     rows.append(nav)
-    rows.append([B("🎮 D-Pad navigation", callback_data="scan_dpad")])
-    rows.append([B("✖️ Exit Smart Scan", callback_data="scan_exit")])
+    rows.append([B("🎮 D-Pad", callback_data="scan_dpad"),
+                 B("✖️ Exit Scan", callback_data="scan_exit")])
     return InlineKeyboardMarkup(rows)
 
 
 def scan_dpad_menu():
-    """D-pad INSIDE Smart Scan (v3.2): keyboard navigation when
-    numbers are hard to read. Back returns to the scan buttons."""
+    """D-pad INSIDE Smart Scan, compact (v3.9)."""
     E = B("·", callback_data="noop")
     return InlineKeyboardMarkup([
         [E, B("⬆️ Up", callback_data="scan_key:up"), E],
@@ -608,9 +641,9 @@ def scan_dpad_menu():
         [E, B("⬇️ Down", callback_data="scan_key:down"), E],
         [B("Esc", callback_data="scan_key:esc"),
          B("Tab", callback_data="scan_key:tab"),
-         B("⌫ Backspace", callback_data="scan_key:backspace")],
-        [B("🔄 Re-scan screen", callback_data="smart_scan")],
-        [B("⬅️ Back to Smart Scan", callback_data="scan_back")],
+         B("⌫ Back", callback_data="scan_key:backspace")],
+        [B("🔄 Re-scan", callback_data="smart_scan"),
+         B("⬅️ Scan Buttons", callback_data="scan_back")],
     ])
 
 
