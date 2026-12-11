@@ -168,3 +168,33 @@ def is_maximized_foreground():
         return bool(u.IsZoomed(u.GetForegroundWindow()))
     except Exception:
         return False
+
+
+def foreground_info():
+    """{title, process, rect, maximized} for the front window."""
+    info = {"title": "", "process": "", "rect": None, "maximized": False}
+    if not IS_WINDOWS:
+        return info
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u = _u32()
+        hwnd = u.GetForegroundWindow()
+        if not hwnd:
+            return info
+        info["title"] = _title(u, hwnd)
+        info["maximized"] = bool(u.IsZoomed(hwnd))
+        rect = wintypes.RECT()
+        if u.GetWindowRect(hwnd, ctypes.byref(rect)):
+            info["rect"] = (rect.left, rect.top, rect.right, rect.bottom)
+        pid = wintypes.DWORD()
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value:
+            try:
+                import psutil
+                info["process"] = psutil.Process(pid.value).name().lower()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return info

@@ -28,7 +28,7 @@ _VK = {
     "c": 0x43, "v": 0x56, "x": 0x58, "a": 0x41, "z": 0x5A, "s": 0x53,
     **{chr(c): c - 32 for c in range(ord("a"), ord("z") + 1)},
     **{str(d): 0x30 + d for d in range(10)},
-    "f5": 0x74, "f11": 0x7A,
+    "f2": 0x71, "f5": 0x74, "plus": 0xBB, "minus": 0xBD, "f11": 0x7A,
     "volumeup": 0xAF, "volumedown": 0xAE, "volumemute": 0xAD,
     "playpause": 0xB3, "nexttrack": 0xB0, "prevtrack": 0xB1,
 }
@@ -66,7 +66,7 @@ def _ctypes_key(name, down=True):
 def press_key(name):
     """Press one named key, e.g. 'enter', 'esc', 'volumeup'."""
     if HAS_PYAUTOGUI:
-        pyautogui.press(name)
+        pyautogui.press({"plus": "+", "minus": "-"}.get(name, name))
     else:
         _ctypes_key(name, True)
         _ctypes_key(name, False)
@@ -75,7 +75,8 @@ def press_key(name):
 def hotkey(*names):
     """Press a combo, e.g. hotkey('alt', 'tab'), hotkey('ctrl', 'c')."""
     if HAS_PYAUTOGUI:
-        pyautogui.hotkey(*names)
+        pyautogui.hotkey(*[{"plus": "+", "minus": "-"}.get(n, n)
+                           for n in names])
         return
     for n in names:
         _ctypes_key(n, True)

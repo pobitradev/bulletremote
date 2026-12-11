@@ -35,12 +35,15 @@ def _cursor_pos():
         return None
 
 
-def _draw_cursor(img, scale):
+def _draw_cursor(img, scale, offset=(0, 0)):
     """Draw a visible red cursor marker (screenshots hide the real cursor)."""
     pos = _cursor_pos()
     if not pos:
         return None
-    x, y = int(pos[0] * scale), int(pos[1] * scale)
+    x = int((pos[0] - offset[0]) * scale)
+    y = int((pos[1] - offset[1]) * scale)
+    if not (-30 <= x <= img.width + 30 and -30 <= y <= img.height + 30):
+        return pos  # cursor outside this zoom crop
     d = ImageDraw.Draw(img)
     r = 16
     d.ellipse([x-r, y-r, x+r, y+r], outline=(255, 30, 30), width=4)
@@ -49,15 +52,37 @@ def _draw_cursor(img, scale):
     return pos
 
 
-def capture_frame(max_width=1280, quality=70):
-    """Return (jpeg_bytes, hash) of the current screen, cursor marked."""
-    img = _grab_rgb()
-    digest = frame_hash(img)
+ZOOM_VIEWS = ("full", "top", "bottom", "left", "right", "center", "window")
+
+
+def _crop_box(img, view, window_rect=None):
+    w, h = img.width, img.height
+    boxes = {
+        "top": (0, 0, w, h // 2), "bottom": (0, h // 2, w, h),
+        "left": (0, 0, w // 2, h), "right": (w // 2, 0, w, h),
+        "center": (w // 4, h // 4, 3 * w // 4, 3 * h // 4),
+    }
+    if view == "window" and window_rect:
+        l, t, r, b = [int(v) for v in window_rect]
+        box = (max(0, l), max(0, t), min(w, r), min(h, b))
+        if box[2] - box[0] >= 80 and box[3] - box[1] >= 80:
+            return box
+    return boxes.get(view, (0, 0, w, h))
+
+
+def capture_frame(max_width=1280, quality=70, view="full", window_rect=None):
+    """Return (jpeg_bytes, hash); view crops a zoom region, cursor marked
+    in cropped coordinates. Zoom crops keep higher quality (caller)."""
+    full = _grab_rgb()
+    box = _crop_box(full, view, window_rect)
+    img = full.crop(box) if box != (0, 0, full.width, full.height) else full
+    digest = hashlib.md5(
+        f"{frame_hash(img)}:{view}:{box}".encode()).hexdigest()
     scale = 1.0
     if img.width > max_width:
         scale = max_width / img.width
         img = img.resize((max_width, int(img.height * scale)), Image.LANCZOS)
-    pos = _draw_cursor(img, scale)
+    pos = _draw_cursor(img, scale, offset=(box[0], box[1]))
     if pos:  # cursor move alone must refresh the live card
         digest = hashlib.md5(f"{digest}:{pos[0]//8}:{pos[1]//8}".encode()).hexdigest()
     buf = io.BytesIO()

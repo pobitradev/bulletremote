@@ -14,22 +14,133 @@ def _back():
 
 
 def main_card():
-    """Main live-card keyboard."""
+    """Main live-card keyboard - max 12 buttons, big Enter on top."""
     return InlineKeyboardMarkup([
-        [B("🔄 Refresh", callback_data="refresh"),
+        [B("✅ Enter / OK", callback_data="enter_ok")],
+        [B("📱 This App", callback_data="this_app"),
          B("🚀 Apps", callback_data="apps"),
+         B("🌐 Browser", callback_data="browser")],
+        [B("⌨️ Type Text", callback_data="type_text"),
+         B("🎹 Keys", callback_data="keys"),
+         B("🖱️ Mouse", callback_data="mouse")],
+        [B("🪟 Windows", callback_data="windows"),
+         B("🔍 Zoom", callback_data="zoom_menu"),
          B("🐍 Scripts", callback_data="scripts")],
-        [B("🌐 Browser", callback_data="browser"),
-         B("⌨️ Type Text", callback_data="type_text"),
-         B("🎹 Keys", callback_data="keys")],
-        [B("🖱️ Mouse", callback_data="mouse"),
-         B("🪟 Windows", callback_data="windows"),
-         B("🧭 Navigate", callback_data="navigate")],
+        [B("🧭 Navigate", callback_data="navigate"),
+         B("➕ More", callback_data="more")],
+    ])
+
+
+def more_menu():
+    return InlineKeyboardMarkup([
         [B("🖥️ System", callback_data="system"),
-         B("🔌 Power", callback_data="power"),
-         B("🔧 Settings", callback_data="settings")],
-        [B("⬆️ Update", callback_data="update"),
-         B("⏹️ Stop Live", callback_data="stop_live")],
+         B("🔌 Power", callback_data="power")],
+        [B("🔧 Settings", callback_data="settings"),
+         B("⬆️ Update", callback_data="update")],
+        [B("⏹️ Stop Live", callback_data="stop_live"),
+         B("🔄 Refresh", callback_data="refresh")],
+        _back(),
+    ])
+
+
+ZOOM_LABELS = [("full", "🖥️ Full"), ("top", "⬆️ Top"),
+               ("bottom", "⬇️ Bottom"), ("left", "⬅️ Left"),
+               ("right", "➡️ Right"), ("center", "🎯 Center"),
+               ("window", "🪟 Window only")]
+
+
+def zoom_menu(current="full"):
+    rows, row = [], []
+    for key, label in ZOOM_LABELS:
+        mark = "✅ " if key == current else ""
+        row.append(B(mark + label, callback_data=f"zoom:{key}"))
+        if len(row) == 2:
+            rows.append(row); row = []
+    if row:
+        rows.append(row)
+    rows.append(_back())
+    return InlineKeyboardMarkup(rows)
+
+
+def type_menu():
+    """Shown while waiting for typed text - big Enter always available."""
+    return InlineKeyboardMarkup([
+        [B("✅ Search / Enter", callback_data="enter_ok")],
+        [B("⌨️ Send text + Enter", callback_data="type_mode_enter"),
+         B("⌨️ Send text only", callback_data="type_mode_plain")],
+        _back(),
+    ])
+
+
+def type_done_menu():
+    return InlineKeyboardMarkup([
+        [B("✅ Search / Enter", callback_data="enter_ok")],
+        [B("⌨️ Type more", callback_data="type_text"),
+         B("📱 This App", callback_data="this_app")],
+        _back(),
+    ])
+
+
+def error_menu():
+    return InlineKeyboardMarkup([
+        [B("🔄 Retry", callback_data="retry")],
+        _back(),
+    ])
+
+
+def browser_app_menu():
+    return InlineKeyboardMarkup([
+        [B("✅ Search / Enter", callback_data="enter_ok")],
+        [B("🔗 Address Bar", callback_data="ctx:b_addr"),
+         B("🔍 Find in Page", callback_data="ctx:b_find")],
+        [B("⬅️ Back", callback_data="ctx:b_back"),
+         B("➡️ Forward", callback_data="ctx:b_fwd"),
+         B("🔄 Reload", callback_data="ctx:b_reload")],
+        [B("➕ New Tab", callback_data="ctx:b_newtab"),
+         B("✖️ Close Tab", callback_data="ctx:b_closetab")],
+        [B("⬅️ Prev Tab", callback_data="ctx:b_prevtab"),
+         B("➡️ Next Tab", callback_data="ctx:b_nexttab")],
+        [B("➖ Page Zoom -", callback_data="ctx:b_zoomout"),
+         B("➕ Page Zoom +", callback_data="ctx:b_zoomin"),
+         B("⭐ Bookmarks Bar", callback_data="ctx:b_bookmarks")],
+        [B("👆 Click by Name", callback_data="click_name"),
+         B("⌨️ Type Text", callback_data="type_text")],
+        _back(),
+    ])
+
+
+def explorer_app_menu():
+    return InlineKeyboardMarkup([
+        [B("✅ Enter / Open", callback_data="enter_ok")],
+        [B("⬅️ Back", callback_data="ctx:e_back"),
+         B("⬆️ Up Folder", callback_data="ctx:e_up"),
+         B("📍 Address", callback_data="ctx:e_addr")],
+        [B("📁 Downloads", callback_data="nav:folder:Downloads"),
+         B("📁 Desktop", callback_data="nav:folder:Desktop"),
+         B("📁 Documents", callback_data="nav:folder:Documents")],
+        [B("➕ New Folder", callback_data="ctx:e_newfolder"),
+         B("✏️ Rename", callback_data="ctx:e_rename"),
+         B("🗑️ Delete", callback_data="ctx:e_delete_ask")],
+        [B("📋 Copy", callback_data="ctx:e_copy"),
+         B("📌 Paste", callback_data="ctx:e_paste"),
+         B("👆 Click by Name", callback_data="click_name")],
+        [B("🎮 D-Pad", callback_data="keys"),
+         B("⌨️ Type Text", callback_data="type_text")],
+        _back(),
+    ])
+
+
+def generic_app_menu():
+    return InlineKeyboardMarkup([
+        [B("✅ Enter / OK", callback_data="enter_ok")],
+        [B("➖ Minimize", callback_data="win_min"),
+         B("🗖 Maximize", callback_data="win_max"),
+         B("✖️ Close", callback_data="win_close_ask")],
+        [B("👆 Click by Name", callback_data="click_name"),
+         B("⌨️ Type Text", callback_data="type_text")],
+        [B("🎮 D-Pad", callback_data="keys"),
+         B("🖱️ Mouse", callback_data="mouse")],
+        _back(),
     ])
 
 
@@ -193,7 +304,8 @@ def power_menu():
 
 def settings_menu(interval):
     return InlineKeyboardMarkup([
-        [B(f"⏱ Live refresh: {interval}s", callback_data="interval_menu")],
+        [B(f"⏱ Live refresh: {interval}s", callback_data="interval_menu"),
+         B("🔍 Zoom view", callback_data="zoom_menu")],
         [B("⬆️ Update Check", callback_data="update"),
          B("🧹 Clean Chat", callback_data="clean_chat")],
         [B("🛑 Stop Agent", callback_data="stop_agent")],

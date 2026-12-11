@@ -56,19 +56,38 @@ def _interval(cfg):
         return 4
 
 
+def _zoom(cfg):
+    view = cfg.get("zoom_view", "full")
+    return view if view in screenshot.ZOOM_VIEWS else "full"
+
+
 def _main_caption(cfg):
-    title = window_control.foreground_title()
-    title = title if len(title) <= 60 else title[:59] + "…"
-    front = f"\n🪟 Front: <b>{_esc(title)}</b>" if title else ""
+    info = window_control.foreground_info()
+    title = info["title"]
+    title = title if len(title) <= 55 else title[:54] + "…"
+    app = info["process"].replace(".exe", "") if info["process"] else ""
+    front = ""
+    if title:
+        front = f"\n📱 Front app: <b>{_esc(app or title)}</b>"
+        if app and title.lower() != app:
+            front += f" — {_esc(title)}"
+    zoom = _zoom(cfg)
+    zoom_note = "" if zoom == "full" else f" · 🔍 Zoom: {zoom}"
     return (f"🔴 <b>LIVE</b> · BulletRemote v{updater.current_version()} · "
             f"{datetime.now():%I:%M:%S %p}{front}\n"
-            f"Screen refreshes every {_interval(cfg)}s. Control below 👇")
+            f"Refresh {_interval(cfg)}s{zoom_note}. Control below 👇")
 
 
 async def _capture(cfg):
+    view = _zoom(cfg)
+    rect = None
+    if view == "window":
+        rect = window_control.foreground_info()["rect"]
+    # Zoom crops are smaller on screen, so send them sharper.
+    width = cfg["screenshot_max_width"] if view == "full" else 1600
+    quality = cfg["screenshot_jpeg_quality"] if view == "full" else 88
     return await asyncio.to_thread(
-        screenshot.capture_frame,
-        cfg["screenshot_max_width"], cfg["screenshot_jpeg_quality"])
+        screenshot.capture_frame, width, quality, view, rect)
 
 
 async def _edit_card_photo(bot, chat_id, force=False):
@@ -297,6 +316,10 @@ def register(app, cfg):
         await q.answer()
         message_store.track_message(q.message)
         data = q.data or ""
+        if data == "retry":
+            data = context.user_data.get("last_callback", "menu")
+        elif data not in ("noop",):
+            context.user_data["last_callback"] = data
         chat = q.message.chat
         chat_id = chat.id
         bot = context.bot
@@ -338,6 +361,71 @@ def register(app, cfg):
                             "⏹ <b>Live stopped.</b> Tap Start Live anytime.",
                             menus.stopped_card())
                 tasks.log("Live card stop")
+
+            # ---------------- v2.3: Enter / Zoom / More / This App ----
+            elif data == "enter_ok":
+                await asyncio.to_thread(input_control.press_key, "enter")
+                tasks.log("Enter/OK pressed")
+                await _show(bot, chat_id,
+                            "✅ <b>Enter pressed</b> — watch the screen 👆",
+                            menus.main_card())
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            elif data == "more":
+                await _show(bot, chat_id, "➕ <b>More</b> — pick an option:",
+                            menus.more_menu())
+
+            elif data == "zoom_menu":
+                await _show(bot, chat_id,
+                            "🔍 <b>Zoom view</b> — make the screen bigger "
+                            "on your phone. Current: "
+                            f"<b>{_zoom(cfg)}</b>",
+                            menus.zoom_menu(_zoom(cfg)))
+
+            elif data.startswith("zoom:"):
+                cfg["zoom_view"] = data.split(":", 1)[1]
+                save_config(cfg)
+                tasks.log(f"Zoom view: {_zoom(cfg)}")
+                await _show(bot, chat_id,
+                            f"🔍 Zoom: <b>{_zoom(cfg)}</b> — screen "
+                            "updated 👆", menus.zoom_menu(_zoom(cfg)))
+                await _edit_card_photo(bot, chat_id, force=True)
+
+            elif data == "this_app":
+                info = await asyncio.to_thread(
+                    window_control.foreground_info)
+                proc, title = info["process"], info["title"]
+                browsers = ("chrome.exe", "msedge.exe", "firefox.exe",
+                            "brave.exe", "opera.exe", "vivaldi.exe")
+                if proc in browsers:
+                    name, markup = "Browser", menus.browser_app_menu()
+                elif proc == "explorer.exe":
+                    name, markup = "File Explorer", menus.explorer_app_menu()
+                else:
+                    name = proc.replace(".exe", "") or title or "this app"
+                    markup = menus.generic_app_menu()
+                await _show(bot, chat_id,
+                            f"📱 <b>This App: {_esc(name)}</b>\n"
+                            f"🪟 {_esc(title or '—')}\n"
+                            "Controls for the front app, phone-style 👇",
+                            markup)
+
+            elif data.startswith("ctx:"):
+                await _do_ctx(bot, chat_id, context, data[4:])
+
+            elif data == "type_mode_enter":
+                context.user_data["awaiting"] = "type_enter"
+                await _show(bot, chat_id,
+                            "⌨️ Send your text now — I will type it and "
+                            "press <b>Enter</b> for you ✅",
+                            menus.type_menu())
+
+            elif data == "type_mode_plain":
+                context.user_data["awaiting"] = "type"
+                await _show(bot, chat_id,
+                            "⌨️ Send your text now — typed only, no Enter. "
+                            "Tap ✅ Search / Enter when ready.",
+                            menus.type_menu())
 
             # ---------------- Apps (one tap open) ----------------
             elif data == "apps":
@@ -493,8 +581,10 @@ def register(app, cfg):
                             "2. Click the text field (Mouse → Click by Name, "
                             "or zone + Click)\n"
                             "3. Now send your text here in a message — "
-                            "it will be typed into that field 👆",
-                            menus.main_card())
+                            "it will be typed into that field 👆\n"
+                            "After typing, tap the big ✅ Search / Enter "
+                            "button to submit.",
+                            menus.type_menu())
 
             elif data == "keys":
                 await _show(bot, chat_id,
@@ -842,9 +932,90 @@ def register(app, cfg):
             tasks.log(f"Handler error ({data}): {e}")
             try:
                 message_store.track_message(await chat.send_message(
-                    f"❌ Something went wrong: {e}"))
+                    "❌ <b>That did not work.</b>\n"
+                    f"Reason: {_esc(e)}\n"
+                    "Tap Retry to try the same action again, or Back "
+                    "for the main menu.", parse_mode="HTML",
+                    reply_markup=menus.error_menu()))
             except TelegramError:
                 pass
+
+    async def _do_ctx(bot, chat_id, context, action):
+        """Context actions for the front app (browser / explorer)."""
+        async def keys(*combo):
+            await asyncio.to_thread(input_control.hotkey, *combo)
+
+        async def done(note, markup):
+            await _show(bot, chat_id, note, markup)
+            _post_action_refresh(bot, chat_id, delay=1)
+
+        browser = menus.browser_app_menu
+        explorer = menus.explorer_app_menu
+        simple = {
+            "b_back": (("alt", "left"), "⬅️ Browser: back.", browser),
+            "b_fwd": (("alt", "right"), "➡️ Browser: forward.", browser),
+            "b_reload": (("ctrl", "r"), "🔄 Page reloading 👆", browser),
+            "b_newtab": (("ctrl", "t"), "➕ New tab open.", browser),
+            "b_closetab": (("ctrl", "w"), "✖️ Tab closed.", browser),
+            "b_nexttab": (("ctrl", "tab"), "➡️ Next tab.", browser),
+            "b_prevtab": (("ctrl", "shift", "tab"), "⬅️ Previous tab.", browser),
+            "b_zoomin": (("ctrl", "plus"), "➕ Page zoomed in.", browser),
+            "b_zoomout": (("ctrl", "minus"), "➖ Page zoomed out.", browser),
+            "b_bookmarks": (("ctrl", "shift", "b"),
+                            "⭐ Bookmarks bar toggled.", browser),
+            "e_back": (("alt", "left"), "⬅️ Explorer: back.", explorer),
+            "e_up": (("alt", "up"), "⬆️ Explorer: up one folder.", explorer),
+            "e_newfolder": (("ctrl", "shift", "n"),
+                            "➕ New folder created — type its name, "
+                            "then ✅ Enter.", explorer),
+            "e_copy": (("ctrl", "c"), "📋 Copied.", explorer),
+            "e_paste": (("ctrl", "v"), "📌 Pasted 👆", explorer),
+        }
+        if action in simple:
+            combo, note, markup = simple[action]
+            await keys(*combo)
+            tasks.log(f"Context action: {action}")
+            if action == "e_newfolder":
+                context.user_data["awaiting"] = "type_enter"
+                await done(note, menus.type_menu())
+            else:
+                await done(note, markup())
+            return
+        if action in ("b_addr", "b_find", "e_addr"):
+            combo = {"b_addr": ("ctrl", "l"), "b_find": ("ctrl", "f"),
+                     "e_addr": ("alt", "d")}[action]
+            await keys(*combo)
+            context.user_data["awaiting"] = "type_enter"
+            notes = {
+                "b_addr": "🔗 Address bar ready. Send a site or search "
+                          "now — typed + Enter for you ✅",
+                "b_find": "🔍 Find in page. Send the word to find — "
+                          "typed + Enter ✅",
+                "e_addr": "📍 Explorer address ready. Send a folder "
+                          "path — typed + Enter ✅",
+            }
+            await done(notes[action], menus.type_menu())
+            return
+        if action == "e_rename":
+            await asyncio.to_thread(input_control.press_key, "f2")
+            context.user_data["awaiting"] = "type_enter"
+            await done("✏️ Renaming — send the new name, typed + "
+                       "Enter ✅", menus.type_menu())
+            return
+        if action == "e_delete_ask":
+            await _show(bot, chat_id,
+                        "⚠️ Delete the selected file/folder in Explorer? "
+                        "It goes to the Recycle Bin.",
+                        menus.confirm_menu("ctx:e_delete",
+                                           "🗑️ Yes, delete",
+                                           back="this_app"))
+            return
+        if action == "e_delete":
+            await asyncio.to_thread(input_control.press_key, "delete")
+            tasks.log("Explorer delete (selected item)")
+            await done("🗑️ Deleted (Recycle Bin) 👆", explorer())
+            return
+        await done("That action is not available here.", menus.main_card())
 
     async def _do_nav(bot, chat, chat_id, context, action):
         """One-tap navigation chains (browser / explorer / folders)."""
@@ -873,7 +1044,7 @@ def register(app, cfg):
                         "Send a site name or search now "
                         "(e.g. <b>youtube.com</b>) — I will type it and "
                         "press Enter.",
-                        menus.main_card())
+                        menus.type_menu())
             _post_action_refresh(bot, chat_id, delay=1)
             return
 
@@ -1086,8 +1257,9 @@ def register(app, cfg):
                 method = await asyncio.to_thread(input_control.type_text, text)
                 tasks.log(f"Typed text ({method}, {len(text)} chars)")
                 await _show(context.bot, chat_id,
-                            "⌨️ Typed into the focused window 👆",
-                            menus.main_card())
+                            f"⌨️ Typed <b>{_esc(text[:60])}</b> 👆\n"
+                            "Tap ✅ Search / Enter to submit, or type more.",
+                            menus.type_done_menu())
             except Exception as e:
                 await _show(context.bot, chat_id,
                             f"❌ Typing failed: {_esc(e)}", menus.main_card())
