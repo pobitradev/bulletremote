@@ -26,6 +26,8 @@ _VK = {
     "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
     "alt": 0x12, "ctrl": 0x11, "shift": 0x10, "win": 0x5B,
     "c": 0x43, "v": 0x56, "x": 0x58, "a": 0x41, "z": 0x5A, "s": 0x53,
+    **{chr(c): c - 32 for c in range(ord("a"), ord("z") + 1)},
+    **{str(d): 0x30 + d for d in range(10)},
     "f5": 0x74, "f11": 0x7A,
     "volumeup": 0xAF, "volumedown": 0xAE, "volumemute": 0xAD,
     "playpause": 0xB3, "nexttrack": 0xB0, "prevtrack": 0xB1,

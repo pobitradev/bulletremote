@@ -23,10 +23,12 @@ def main_card():
          B("⌨️ Type Text", callback_data="type_text"),
          B("🎹 Keys", callback_data="keys")],
         [B("🖱️ Mouse", callback_data="mouse"),
-         B("🖥️ System", callback_data="system"),
-         B("🔌 Power", callback_data="power")],
-        [B("🔧 Settings", callback_data="settings"),
-         B("⬆️ Update", callback_data="update"),
+         B("🪟 Windows", callback_data="windows"),
+         B("🧭 Navigate", callback_data="navigate")],
+        [B("🖥️ System", callback_data="system"),
+         B("🔌 Power", callback_data="power"),
+         B("🔧 Settings", callback_data="settings")],
+        [B("⬆️ Update", callback_data="update"),
          B("⏹️ Stop Live", callback_data="stop_live")],
     ])
 
@@ -94,7 +96,11 @@ def browser_menu():
          B(QUICK_SITES[1][0], callback_data="url:youtube")],
         [B(QUICK_SITES[2][0], callback_data="url:facebook"),
          B(QUICK_SITES[3][0], callback_data="url:gmail")],
-        [B("🔗 Custom URL", callback_data="url_custom")],
+        [B("🔗 Custom URL", callback_data="url_custom"),
+         B("🌐 Chrome + address bar", callback_data="nav:chrome_addr")],
+        [B("➕ New Tab", callback_data="nav:tab_new"),
+         B("✖️ Close Tab", callback_data="nav:tab_close"),
+         B("🔗 Address Bar", callback_data="nav:tab_address")],
         _back(),
     ])
 
@@ -226,3 +232,64 @@ def main_menu(live_on=False):
 
 def back_menu():
     return InlineKeyboardMarkup([_back()])
+
+
+# --- v2.2: windows, click-by-name groups, navigation paths ---
+
+def windows_menu(windows, foreground_title="", maximized=False):
+    """Corner controls for front window + tap a window to bring it front."""
+    rows = [
+        [B("➖ Minimize", callback_data="win_min"),
+         B("🗗 Restore" if maximized else "🗖 Maximize",
+           callback_data="win_max"),
+         B("✖️ Close", callback_data="win_close_ask")],
+        [B("🖥️ Show Desktop", callback_data="win_desktop"),
+         B("🗂️ Task View", callback_data="win_taskview"),
+         B("🔄 Refresh", callback_data="windows")],
+    ]
+    for i, (_hwnd, title) in enumerate(windows):
+        mark = "▶️ " if title == foreground_title else ""
+        label = title if len(title) <= 42 else title[:41] + "…"
+        rows.append([B(f"{mark}{label}", callback_data=f"win_focus:{i}")])
+    rows.append(_back())
+    return InlineKeyboardMarkup(rows)
+
+
+def click_name_menu(groups):
+    """Grouped, numbered element buttons + refresh/search."""
+    rows = []
+    n = 0
+    for label, entries in groups:
+        rows.append([B(f"— {label} —", callback_data="noop")])
+        row = []
+        for idx, name in entries:
+            n += 1
+            row.append(B(f"{n}. {name}", callback_data=f"click_el:{idx}"))
+            if len(row) == 2:
+                rows.append(row)
+                row = []
+        if row:
+            rows.append(row)
+    rows.append([B("🔄 Refresh list", callback_data="click_name"),
+                 B("🔍 Search by name", callback_data="click_search")])
+    rows.append([B("⬅️ Back", callback_data="mouse")])
+    return InlineKeyboardMarkup(rows)
+
+
+def navigate_menu():
+    """One-tap action chains - no mouse needed."""
+    return InlineKeyboardMarkup([
+        [B("🌐 Chrome + address bar", callback_data="nav:chrome_addr")],
+        [B("📁 Downloads", callback_data="nav:folder:Downloads"),
+         B("📁 Desktop", callback_data="nav:folder:Desktop"),
+         B("📁 Documents", callback_data="nav:folder:Documents")],
+        [B("➕ New Tab", callback_data="nav:tab_new"),
+         B("✖️ Close Tab", callback_data="nav:tab_close")],
+        [B("⬅️ Prev Tab", callback_data="nav:tab_prev"),
+         B("➡️ Next Tab", callback_data="nav:tab_next"),
+         B("🔗 Address Bar", callback_data="nav:tab_address")],
+        [B("⬅️ Explorer Back", callback_data="nav:exp_back"),
+         B("⬆️ Up Folder", callback_data="nav:exp_up"),
+         B("📍 Explorer Address", callback_data="nav:exp_address")],
+        _back(),
+    ])

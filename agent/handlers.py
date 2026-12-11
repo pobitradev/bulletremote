@@ -20,8 +20,9 @@ from telegram import InputMediaPhoto
 from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
-from . import (apps_detect, input_control, menus, message_store, ui_click,
-               runtime_state, screenshot, system_info, tasks, updater)
+from . import (apps_detect, deps, input_control, menus, message_store,
+               ui_click, runtime_state, screenshot, system_info, tasks,
+               updater, window_control)
 from .config import save_config
 
 # Live card state per chat:
@@ -56,8 +57,11 @@ def _interval(cfg):
 
 
 def _main_caption(cfg):
+    title = window_control.foreground_title()
+    title = title if len(title) <= 60 else title[:59] + "…"
+    front = f"\n🪟 Front: <b>{_esc(title)}</b>" if title else ""
     return (f"🔴 <b>LIVE</b> · BulletRemote v{updater.current_version()} · "
-            f"{datetime.now():%I:%M:%S %p}\n"
+            f"{datetime.now():%I:%M:%S %p}{front}\n"
             f"Screen refreshes every {_interval(cfg)}s. Control below 👇")
 
 
@@ -73,6 +77,11 @@ async def _edit_card_photo(bot, chat_id, force=False):
     if not state:
         return False
     data, digest = await _capture(_cfg)
+    if state.get("main_view"):
+        new_caption = _main_caption(_cfg)
+        if new_caption != state.get("caption"):
+            state["caption"] = new_caption[:1024]
+            force = True
     if not force and digest == state.get("hash"):
         return False
     try:
@@ -150,7 +159,8 @@ async def send_live_card(bot, chat_id, caption=None):
     message_store.track_message(msg)
     _cards[chat_id] = {"message_id": msg.message_id, "task": None,
                        "hash": digest, "caption": caption,
-                       "markup": markup, "live": True}
+                       "markup": markup, "live": True,
+                       "main_view": caption.startswith("🔴")}
     _ensure_loop(bot, chat_id)
     return msg
 
@@ -162,6 +172,7 @@ async def _show(bot, chat_id, caption, markup):
         return await send_live_card(bot, chat_id, caption)
     state["caption"] = caption[:1024]
     state["markup"] = markup
+    state["main_view"] = caption.startswith("🔴 <b>LIVE</b>")
     try:
         await bot.edit_message_caption(
             chat_id=chat_id, message_id=state["message_id"],
@@ -219,6 +230,51 @@ def _progress_bar(pct):
         return "▓▓▓▓▓░░░░░"
     filled = max(0, min(10, round(pct / 10)))
     return "▓" * filled + "░" * (10 - filled)
+
+
+async def ensure_deps(bot, chat_id, announce=True):
+    """Install missing packages in background; report to Telegram."""
+    missing = await asyncio.to_thread(deps.missing_packages)
+    if not missing:
+        return True
+    names = ", ".join(n for n, _ in missing)
+    tasks.log(f"Auto-installing missing packages: {names}")
+    msg = None
+    if announce and chat_id:
+        try:
+            msg = message_store.track_message(await bot.send_message(
+                chat_id,
+                f"📦 Installing missing packages ({names})...\n"
+                "This happens once; controls keep working meanwhile."))
+        except TelegramError:
+            msg = None
+    installed, failed = await asyncio.to_thread(deps.install_missing)
+    await asyncio.to_thread(deps.reload_feature_modules)
+    tasks.log(f"Auto-install done: installed={installed} failed={failed}")
+    if msg:
+        try:
+            if failed:
+                text = (f"⚠️ Could not install: {', '.join(failed)}. "
+                        "Check the PC internet, then tap Update or restart "
+                        "the agent to retry.")
+            else:
+                text = (f"✅ Packages installed: {', '.join(installed)}. "
+                        "Click by Name is ready 👆")
+            await bot.edit_message_text(text, chat_id=chat_id,
+                                        message_id=msg.message_id)
+        except TelegramError:
+            pass
+    return not failed
+
+
+def start_dep_check(bot, chat_id):
+    """Fire-and-forget dep check for startup / update restart."""
+    async def _run():
+        try:
+            await ensure_deps(bot, chat_id)
+        except Exception as e:
+            tasks.log(f"Dep auto-install error: {e}")
+    asyncio.create_task(_run())
 
 
 def register(app, cfg):
@@ -491,16 +547,34 @@ def register(app, cfg):
                 _post_action_refresh(bot, chat_id, delay=1)
 
             elif data == "click_name":
-                names, err = await asyncio.to_thread(ui_click.list_clickable)
+                if not ui_click.HAS_PYWINAUTO:
+                    await _show(bot, chat_id,
+                                "👆 <b>Click by Name</b>\n"
+                                "Installing its package automatically, "
+                                "one moment...",
+                                menus.mouse_menu())
+                    await ensure_deps(bot, chat_id)
+                groups, title, err = await asyncio.to_thread(
+                    ui_click.list_clickable)
                 if err:
-                    await _show(bot, chat_id, f"👆 <b>Click by Name</b>\n{_esc(err)}",
+                    await _show(bot, chat_id,
+                                f"👆 <b>Click by Name</b>\n{_esc(err)}",
                                 menus.mouse_menu())
                 else:
-                    context.user_data["click_names"] = names
-                    await _show(bot, chat_id,
-                                "👆 <b>Click by Name</b> — tap an element "
-                                "in the front window:",
-                                menus.list_menu(names, "click_el", back="mouse"))
+                    await _show(
+                        bot, chat_id,
+                        f"👆 <b>Click by Name</b> — tap a name, it gets "
+                        f"clicked on the PC.\n🪟 Front window: "
+                        f"<b>{_esc(title or 'unknown')}</b>",
+                        menus.click_name_menu(groups))
+
+            elif data == "click_search":
+                context.user_data["awaiting"] = "click_search"
+                await _show(bot, chat_id,
+                            "🔍 Send part of a button/link name now "
+                            "(e.g. <b>you</b> for YouTube) and I will "
+                            "filter the list.",
+                            menus.mouse_menu())
 
             elif data.startswith("click_el:"):
                 idx = int(data.split(":")[1])
@@ -514,6 +588,90 @@ def register(app, cfg):
                     await _show(bot, chat_id,
                                 f"❌ Click failed: {_esc(e)}", menus.mouse_menu())
                 _post_action_refresh(bot, chat_id, delay=1)
+
+            # ---------------- Windows (corner controls) ----------------
+            elif data == "windows":
+                wins = await asyncio.to_thread(window_control.list_windows)
+                context.user_data["windows"] = wins
+                front = window_control.foreground_title()
+                await _show(
+                    bot, chat_id,
+                    f"🪟 <b>Windows</b>\nFront: <b>{_esc(front or '—')}</b>\n"
+                    "Top buttons control the front window (like its "
+                    "corner ➖ 🗖 ✖️). Tap a window name to bring it front:",
+                    menus.windows_menu(
+                        wins, front,
+                        window_control.is_maximized_foreground()))
+
+            elif data.startswith("win_focus:"):
+                idx = int(data.split(":")[1])
+                hwnd, title = context.user_data["windows"][idx]
+                await asyncio.to_thread(window_control.bring_to_front, hwnd)
+                tasks.log(f"Window to front: {title}")
+                await _show(bot, chat_id,
+                            f"🪟 <b>{_esc(title)}</b> brought to front 👆",
+                            menus.main_card())
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            elif data == "win_min":
+                title = await asyncio.to_thread(
+                    window_control.minimize_foreground)
+                tasks.log(f"Window minimize: {title}")
+                await _show(bot, chat_id,
+                            f"➖ Minimized <b>{_esc(title)}</b>",
+                            menus.main_card())
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            elif data == "win_max":
+                title, maximized = await asyncio.to_thread(
+                    window_control.toggle_maximize_foreground)
+                tasks.log(f"Window {'maximize' if maximized else 'restore'}: {title}")
+                await _show(bot, chat_id,
+                            f"{'🗖 Maximized' if maximized else '🗗 Restored'} "
+                            f"<b>{_esc(title)}</b>", menus.main_card())
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            elif data == "win_close_ask":
+                front = window_control.foreground_title()
+                await _show(bot, chat_id,
+                            f"⚠️ Close <b>{_esc(front)}</b>? "
+                            "Unsaved work may be lost.",
+                            menus.confirm_menu("win_close",
+                                               "✖️ Yes, close it",
+                                               back="windows"))
+
+            elif data == "win_close":
+                title = await asyncio.to_thread(
+                    window_control.close_foreground)
+                tasks.log(f"Window close: {title}")
+                await _show(bot, chat_id,
+                            f"✖️ Closing <b>{_esc(title)}</b>...",
+                            menus.main_card())
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            elif data == "win_desktop":
+                await asyncio.to_thread(input_control.hotkey, "win", "d")
+                await _show(bot, chat_id, "🖥️ Desktop shown 👆",
+                            menus.main_card())
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            elif data == "win_taskview":
+                await asyncio.to_thread(input_control.hotkey, "win", "tab")
+                await _show(bot, chat_id,
+                            "🗂️ Task View open — use D-Pad arrows + Enter "
+                            "in Keys, or tap Windows again.",
+                            menus.main_card())
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            # ---------------- Navigation paths ----------------
+            elif data == "navigate":
+                await _show(bot, chat_id,
+                            "🧭 <b>Navigate</b> — one tap does the whole "
+                            "path, no mouse needed:",
+                            menus.navigate_menu())
+
+            elif data.startswith("nav:"):
+                await _do_nav(bot, chat, chat_id, context, data[4:])
 
             # ---------------- System ----------------
             elif data == "system":
@@ -688,6 +846,78 @@ def register(app, cfg):
             except TelegramError:
                 pass
 
+    async def _do_nav(bot, chat, chat_id, context, action):
+        """One-tap navigation chains (browser / explorer / folders)."""
+        async def keys(*combo):
+            await asyncio.to_thread(input_control.hotkey, *combo)
+
+        if action == "chrome_addr":
+            apps = await asyncio.to_thread(apps_detect.detect_apps, cfg)
+            chrome = next((a for a in apps if a["name"] == "Chrome"), None)
+            try:
+                if chrome:
+                    await asyncio.to_thread(_open_path, chrome["path"])
+                else:
+                    await asyncio.to_thread(webbrowser.open, "about:blank")
+            except Exception as e:
+                await _show(bot, chat_id,
+                            f"❌ Chrome could not be opened: {_esc(e)}",
+                            menus.main_card())
+                return
+            await asyncio.sleep(2.5)
+            await keys("ctrl", "l")
+            context.user_data["awaiting"] = "type_enter"
+            tasks.log("Nav: Chrome + address bar")
+            await _show(bot, chat_id,
+                        "🌐 Chrome open, address bar ready.\n"
+                        "Send a site name or search now "
+                        "(e.g. <b>youtube.com</b>) — I will type it and "
+                        "press Enter.",
+                        menus.main_card())
+            _post_action_refresh(bot, chat_id, delay=1)
+            return
+
+        if action.startswith("folder:"):
+            name = action.split(":", 1)[1]
+            path = os.path.join(os.path.expanduser("~"), name)
+            try:
+                await asyncio.to_thread(_open_path, path)
+                tasks.log(f"Nav: Explorer {name}")
+                await _show(bot, chat_id,
+                            f"📁 <b>{_esc(name)}</b> open in Explorer 👆\n"
+                            "Use D-Pad (Keys) or Click by Name inside.",
+                            menus.navigate_menu())
+            except Exception as e:
+                await _show(bot, chat_id,
+                            f"❌ Could not open {name}: {_esc(e)}",
+                            menus.navigate_menu())
+            _post_action_refresh(bot, chat_id, delay=2)
+            return
+
+        chains = {
+            "tab_new": (("ctrl", "t"), "➕ New tab open. Send a site via "
+                        "Navigate → Chrome + address bar, or Type Text."),
+            "tab_close": (("ctrl", "w"), "✖️ Tab closed."),
+            "tab_next": (("ctrl", "tab"), "➡️ Next tab."),
+            "tab_prev": (("ctrl", "shift", "tab"), "⬅️ Previous tab."),
+            "tab_address": (("ctrl", "l"), "🔗 Address bar selected. "
+                            "Use Type Text, then Enter in Keys."),
+            "exp_back": (("alt", "left"), "⬅️ Explorer: back."),
+            "exp_up": (("alt", "up"), "⬆️ Explorer: up one folder."),
+            "exp_address": (("alt", "d"), "📍 Explorer address bar selected. "
+                            "Use Type Text, then Enter in Keys."),
+        }
+        if action in chains:
+            combo, note = chains[action]
+            await keys(*combo)
+            tasks.log(f"Nav: {action}")
+            if action in ("tab_address", "exp_address"):
+                context.user_data["awaiting"] = "type_enter"
+                note += "\nOr just send the address/site here now 👇"
+            await _show(bot, chat_id, note, menus.navigate_menu())
+            _post_action_refresh(bot, chat_id, delay=1)
+
+
     async def _do_power(bot, chat_id, action):
         cmds = {
             "lock": ["rundll32.exe", "user32.dll,LockWorkStation"],
@@ -826,6 +1056,31 @@ def register(app, cfg):
                         f"🌐 Opening <b>{_esc(url)}</b>... watch the screen 👆",
                         menus.main_card())
             _post_action_refresh(context.bot, chat_id, delay=3)
+        elif mode == "click_search" and text:
+            groups = ui_click.search_cached(text)
+            if not groups:
+                await _show(context.bot, chat_id,
+                            f"🔍 Nothing matching <b>{_esc(text)}</b> in "
+                            "the last list. Tap Refresh list to re-read "
+                            "the front window.",
+                            menus.click_name_menu([]))
+            else:
+                await _show(context.bot, chat_id,
+                            f"🔍 Matches for <b>{_esc(text)}</b> — tap one:",
+                            menus.click_name_menu(groups))
+        elif mode == "type_enter" and text:
+            try:
+                await asyncio.to_thread(input_control.type_text, text)
+                await asyncio.sleep(0.3)
+                await asyncio.to_thread(input_control.press_key, "enter")
+                tasks.log(f"Typed + Enter ({len(text)} chars)")
+                await _show(context.bot, chat_id,
+                            f"🌐 Opening <b>{_esc(text)}</b>... watch the "
+                            "screen 👆", menus.main_card())
+            except Exception as e:
+                await _show(context.bot, chat_id,
+                            f"❌ Typing failed: {_esc(e)}", menus.main_card())
+            _post_action_refresh(context.bot, chat_id, delay=2)
         elif mode == "type" and text:
             try:
                 method = await asyncio.to_thread(input_control.type_text, text)

@@ -1,6 +1,10 @@
-# BulletRemote v2.0 — Telegram দিয়ে PC Control
+# BulletRemote v2.2 — Telegram দিয়ে PC Control
 
 ## যা যা পারবে
+- **🪟 Windows menu (v2.2)** — খোলা window-র list, নাম চাপলেই সামনে আসবে; front window-র জন্য Minimize / Maximize / Close button (কোণার button-এর মতোই), Show Desktop, Task View; live card-এ front window-র নামও দেখা যাবে
+- **📦 Auto-install (v2.2)** — কোনো package (pywinauto ইত্যাদি) missing থাকলে agent নিজে install করে Telegram-এ জানাবে; হাতে pip চালাতে হবে না
+- **👆 Click by Name আরও পরিষ্কার (v2.2)** — Buttons/Links/Fields group, window-র নাম, refresh, নামের অংশ লিখে search
+- **🧭 Navigate (v2.2)** — এক tap-এ পুরো path: Chrome + address bar ready, Downloads/Desktop/Documents, browser tab control (new/close/next/prev), Explorer back/up/address
 - **Live Control Card** — একটাই card: উপরে সবসময় live screen (প্রতি ৪ সেকেন্ডে refresh, Settings থেকে ৩-১০s), নিচে control button; menu বদলালেও screen হারায় না
 - এক tap-এ app খোলা (Chrome/VS Code/Telegram ইত্যাদি auto-detect), script (.py/.js/.bat) run, browser quick button
 - **Type Text, Keys pad, Mouse 3×3 pad, Power (Lock/Sleep/Restart/Shutdown)** — সব Telegram থেকেই
