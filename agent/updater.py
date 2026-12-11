@@ -10,6 +10,7 @@ import json
 import os
 import py_compile
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,21 @@ NOTICE_PATH = os.path.join(BASE_DIR, ".update_notice.json")
 PRESERVE_NAMES = {"config.json", ".update_notice.json", ".bot_messages.json", "agent.pid", "status.txt"}
 SKIP_DIRS = {"__pycache__", ".git"}
 USER_AGENT = "BulletRemote-Updater"
+
+
+def _ssl_context():
+    """HTTPS context using certifi's CA bundle when available.
+
+    Microsoft Store Python on Windows often cannot find the system CA store,
+    which made update downloads fail with CERTIFICATE_VERIFY_FAILED.
+    certifi ships its own bundle; fall back to the default context if the
+    package is not installed.
+    """
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
 
 
 def current_version():
@@ -56,13 +72,13 @@ def is_newer(remote, local):
 def check_remote_version(timeout=15):
     """Return the VERSION string on GitHub main. Raises on network failure."""
     req = urllib.request.Request(VERSION_URL, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
         return resp.read().decode("utf-8", errors="replace").strip()
 
 
 def _download_zip(dest_path, timeout=120):
     req = urllib.request.Request(ZIP_URL, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp, \
+    with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp, \
             open(dest_path, "wb") as out:
         shutil.copyfileobj(resp, out)
 
