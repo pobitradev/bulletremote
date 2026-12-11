@@ -176,13 +176,16 @@ def nudge(dx, dy):
 
 def click(button="left", clicks=1):
     if HAS_PYAUTOGUI:
-        pyautogui.click(button=button, clicks=clicks, interval=0.12)
+        if clicks == 2:
+            pyautogui.doubleClick(button=button, interval=0.08)
+        else:
+            pyautogui.click(button=button, clicks=clicks, interval=0.08)
         return
     u = _user32()
     for _ in range(clicks):
         u.mouse_event(_MOUSE[f"{button}_down"], 0, 0, 0, 0)
         u.mouse_event(_MOUSE[f"{button}_up"], 0, 0, 0, 0)
-        time.sleep(0.12)
+        time.sleep(0.08)
 
 
 def scroll(amount):

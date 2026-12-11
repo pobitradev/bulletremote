@@ -736,7 +736,7 @@ def page_items(page):
                                             len(_cache))))]
 
 
-def click_cached(index):
+def click_cached(index, force_double=False):
     """Tap element from the last scan. Returns its dict.
 
     If the element belongs to a window that is not in front, that
@@ -749,18 +749,21 @@ def click_cached(index):
     item = _cache[index]
     cx, cy = item["center"]
     hwnd = item.get("hwnd") or 0
-    if hwnd and not item.get("desktop"):
+    if hwnd and not item.get("desktop") and not force_double:
         try:
             if int(window_control.foreground_hwnd() or 0) != hwnd:
                 window_control.bring_to_front(hwnd)
                 time.sleep(0.4)
         except Exception:
             pass
-    if item.get("desktop"):
-        # Desktop icon/folder/file: double-click opens it. Invoke
-        # would only SELECT some icons (SelectionItem), and label-
-        # derived targets have no invokable element at all.
+    is_desktop = bool(item.get("desktop")) or (item.get("window_title") or "").strip().lower() in ("desktop", "program manager")
+    if is_desktop or force_double:
+        # Desktop icon/folder/file: double-click opens it (single
+        # click only selects). Invoke would only SELECT some icons.
+        # force_double = owner's explicit Double mode for Explorer
+        # files etc. Move, settle briefly, then a real double-click.
         input_control.move_to(cx, cy)
+        time.sleep(0.05)
         input_control.click("left", 2)
         return item
     if uia.invoke_item(item) and not item["is_field"]:

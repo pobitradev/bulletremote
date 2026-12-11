@@ -274,8 +274,8 @@ def _live_due(now, last, interval=_SCAN_LIVE_INTERVAL):
     return now - (last or 0) >= interval
 
 
-def _scan_caption_markup(elements, title, page, note=None):
-    pages = smart_scan.top_page_count()
+def _scan_caption_markup(elements, title, page, note=None, double_next=False):
+    pages = max(1, smart_scan.top_page_count())
     page = max(0, min(page, pages - 1))
     items = smart_scan.top_items(page)
     caption = (f"🎯 <b>Smart Scan</b> — {len(elements)} tappable "
@@ -291,7 +291,8 @@ def _scan_caption_markup(elements, title, page, note=None):
         caption = note + "\n" + caption
     markup = menus.scan_menu(
         [(idx, num, it["name"], it["is_field"])
-         for idx, num, it in items], page, pages)
+         for idx, num, it in items], page, pages,
+        double_next=double_next)
     return caption[:1024], markup, page
 
 
@@ -341,7 +342,16 @@ async def _refresh_scan_live(bot, chat_id):
             page = 0
         else:
             caption, markup, page = _scan_caption_markup(
-                elements, title, state.get("scan_page", 0))
+                elements, title, state.get("scan_page", 0),
+                double_next=bool(state.get("double_next")))
+        # v4.6 mode preservation: if owner is in D-Pad (or another
+        # preserved interaction mode), live refresh edits ONLY the
+        # photo/markers - never swaps their keyboard back to scan
+        # buttons or another page.
+        if state.get("mode") in ("scan_dpad", "dpad", "mouse", "keys"):
+            caption = state.get("caption") or caption
+            markup = state.get("markup") or markup
+            page = state.get("scan_page", page)
         try:
             await bot.edit_message_media(
                 chat_id=chat_id, message_id=state["message_id"],
@@ -570,13 +580,15 @@ def _is_main_caption(caption):
             or caption.startswith(("🔴", "📸", "🆕")))
 
 
-async def _show(bot, chat_id, caption, markup):
+async def _show(bot, chat_id, caption, markup, mode=None):
     """Swap caption + bottom keyboard on the card; photo stays on top."""
     state = _cards.get(chat_id)
     if not state:
         return await send_live_card(bot, chat_id, caption)
     state["caption"] = caption[:1024]
     state["markup"] = markup
+    if mode is not None:
+        state["mode"] = mode
     state["main_view"] = _is_main_caption(caption)
     try:
         await bot.edit_message_caption(
@@ -875,7 +887,8 @@ def register(app, cfg):
             region_map = [idx for _n, idx, _it in found]
         else:
             caption, markup, page = _scan_caption_markup(
-                elements, title, page, note=note)
+                elements, title, page, note=note,
+                double_next=bool((state or {}).get("double_next")))
             markers = [(i + 1, it["rect"], it["is_field"],
                         bool(it.get("desktop")))
                        for i, it in enumerate(elements)]
@@ -900,6 +913,7 @@ def register(app, cfg):
             await send_live_card(bot, chat_id)
             state = _cards.get(chat_id)
         state["scan"] = True
+        state["mode"] = "scan"
         state["scan_region"] = region
         state["region_map"] = region_map
         state["scan_page"] = page
@@ -945,11 +959,14 @@ def register(app, cfg):
     async def _scan_tap(bot, chat_id, context, idx, region=None):
         """Tap scan element idx (button or typed number), then re-scan."""
         _st = _cards.get(chat_id)
+        force_double = bool(_st and _st.get("double_next"))
         if _st:
+            _st["double_next"] = False
             _st["scan_gen"] = _st.get("scan_gen", 0) + 1
             _st["scan_busy"] = True
         try:
-            item = await asyncio.to_thread(smart_scan.click_cached, idx)
+            item = await asyncio.to_thread(
+                smart_scan.click_cached, idx, force_double)
         finally:
             _st = _cards.get(chat_id)
             if _st:
@@ -1021,6 +1038,8 @@ def register(app, cfg):
             if state and state.get("scan"):
                 state["scan"] = False
                 state["scan_region"] = None
+                if state.get("mode") in ("scan", "scan_dpad"):
+                    state["mode"] = None
                 _post_action_refresh(bot, chat_id, delay=1)
 
         try:
@@ -1115,19 +1134,34 @@ def register(app, cfg):
                 await _scan_tap(bot, chat_id, context,
                                 int(data.split(":")[1]))
 
+            elif data == "scan_double_toggle":
+                state = _cards.get(chat_id)
+                if state:
+                    state["double_next"] = not state.get("double_next")
+                await _show_scan(
+                    bot, chat_id, context,
+                    page=context.user_data.get("scan_page", 0),
+                    rescan=False,
+                    note=("🖱️🖱️ <b>Double-click ON</b> — next number "
+                          "tap double-clicks (opens files/icons)."
+                          if state and state.get("double_next") else
+                          "🖱️ Double-click off — desktop icons still "
+                          "double-click automatically."))
+
             elif data == "scan_dpad":
                 # v3.2: D-pad inside Smart Scan - markers stay on
                 # the photo, only caption + buttons swap.
                 state = _cards.get(chat_id)
                 if state:
                     state["scan"] = True
+                    state["mode"] = "scan_dpad"
                 await _show(
                     bot, chat_id,
                     "🎮 <b>D-Pad navigation</b> — arrows move the "
                     "selection on the PC, ⏎ OK opens it.\n"
-                    "After OK the screen re-scans by itself. "
-                    "⬅️ Back returns to the number buttons.",
-                    menus.scan_dpad_menu())
+                    "Live screen keeps refreshing; D-Pad stays. "
+                    "⬅️ Scan Buttons returns to number buttons.",
+                    menus.scan_dpad_menu(), mode="scan_dpad")
 
             elif data.startswith("scan_key:"):
                 name = data.split(":", 1)[1]
@@ -1135,9 +1169,11 @@ def register(app, cfg):
                 tasks.log(f"Scan D-Pad key: {name}")
                 if name == "enter":
                     await asyncio.sleep(1.5)
-                    await _show_scan(
-                        bot, chat_id, context, page=0,
-                        note="⏎ <b>OK pressed</b> — fresh scan 👇")
+                    state = _cards.get(chat_id)
+                    if state:
+                        state["mode"] = "scan_dpad"
+                        state["last_scan_edit_at"] = 0
+                    await _refresh_scan_live(bot, chat_id)
 
             elif data == "scan_back":
                 await _show_scan(
@@ -1459,7 +1495,7 @@ def register(app, cfg):
             elif data == "keys":
                 await _show(bot, chat_id,
                             "🎮 <b>D-Pad</b> — navigate like a controller:",
-                            menus.keys_menu())
+                            menus.keys_menu(), mode="keys")
 
             elif data == "keys_more":
                 await _show(bot, chat_id,
@@ -1498,7 +1534,7 @@ def register(app, cfg):
                     "again = faster 🚀), centre = Click.\n"
                     "Step/speed/scroll live in ⚙️ Mouse Settings; "
                     "🔒 Drag Lock holds the button to drag things.",
-                    _mouse_menu(context))
+                    _mouse_menu(context), mode="mouse")
 
             elif data == "mouse_settings":
                 await _show(bot, chat_id,

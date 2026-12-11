@@ -105,3 +105,9 @@ You are always in control of the agent. Nothing runs that you cannot see or stop
 - Red cursor marker drawn on every screenshot.
 - D-Pad navigation (controller cross), fine mouse nudge, Click by Name (UI Automation).
 - Shutdown icon fixed; Type Text shows step-by-step instructions.
+
+
+## v4.6
+- Fixed `pages` crash in scan flow.
+- Desktop icon number tap double-clicks; Double toggle for Explorer files.
+- D-Pad/mouse/keys keyboard preserved during live refresh.

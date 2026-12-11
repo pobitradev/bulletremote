@@ -615,7 +615,7 @@ def navigate_menu():
     ])
 
 
-def scan_menu(items, page=0, pages=1):
+def scan_menu(items, page=0, pages=1, double_next=False):
     """Only the 10 most-likely-needed spots as buttons, compact
     3-column rows (v3.9). Every other spot is tapped by TYPING its
     marker number. Next/More pages the ranked list, 10 at a time.
@@ -635,6 +635,8 @@ def scan_menu(items, page=0, pages=1):
         nav.append(B("Next ➡️", callback_data=f"scan_page:{page + 1}"))
     rows.append(nav)
     rows.append([B("🎮 D-Pad", callback_data="scan_dpad"),
+                 B("🖱️🖱️ Double: " + ("ON" if double_next else "off"),
+                   callback_data="scan_double_toggle"),
                  B("✖️ Exit Scan", callback_data="scan_exit")])
     return InlineKeyboardMarkup(rows)
 
