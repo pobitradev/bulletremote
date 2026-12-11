@@ -1,4 +1,5 @@
-# BulletRemote v3.0 — Telegram দিয়ে PC Control
+# BulletRemote v3.1 — Telegram দিয়ে PC Control
+- **🎯 Smart Scan সবকিছু mark করে (v3.1)** — Desktop-এর প্রতিটা icon/folder/file-এ নম্বর পড়বে (আগে কিছু folder/file বাদ যেত)। Marker ছোট ও হালকা transparent, icon-এর উপরের বাঁ কোণে তীরসহ — icon আর নাম পরিষ্কার দেখা যাবে। Desktop icon-এর নম্বর type করলেই double-click হয়ে open হবে
 - **🧹 একটাই master folder (v3.0)** — update সবসময় এই একই folder-এর ভেতরে হবে, নতুন version folder আর তৈরি হবে না। Desktop-এ পড়ে থাকা পুরনো `BulletRemote-v*` folderগুলো startup/update-এ নিজে delete হয়ে যাবে (শুধু আসল BulletRemote copy-ই মুছবে, তোমার নিজের file/folder কখনো না)। Backup-ও এখন master folder-এর ভেতরে `.backup/`-এ, শুধু সর্বশেষটা থাকবে
 - **🎯 Smart Scan সহজ (v3.0)** — নিচে নামের লম্বা list আর নেই। Screenshot-এ সব জায়গায় নম্বর থাকবে; নিচে শুধু সবচেয়ে দরকারি **১০টা** button (Sign up / Log in / Search / address bar / Next / Close জাতীয়), Next/More চাপলে পরের ১০টা। অন্য যেকোনো জায়গায় click করতে screenshot দেখে **নম্বরটা type করে পাঠালেই** হবে (যেমন 22)
 - **🚀 Apps scan (v3.0)** — PC-র সব app list-এ আসবে: Start Menu + Desktop icon scan করে, tap করলেই open (WhatsApp-সহ)। **🔄 Refresh Apps** চাপলে নতুন install করা app-ও add হবে। **🐍 Python Projects** আলাদা section — Desktop/Documents/home-এর যেসব folder-এ .py/main.py আছে, tap করলেই run হবে; Refresh-এ নতুন project আসবে

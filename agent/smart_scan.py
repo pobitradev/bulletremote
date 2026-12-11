@@ -6,6 +6,13 @@ notifications (e.g. Chrome's "Restore pages?" bubble with its
 cross), other open windows and the taskbar. Elements are merged,
 deduped by rect+name, prioritized foreground + popups first.
 
+v3.1: EVERYTHING clickable gets a number - the desktop pass walks
+all UIA control types (folders/files/system icons Explorer exposes
+as DataItem/Custom/Text were missed before), caps raised, shell
+(desktop/taskbar) scanned before other windows so it is never
+starved, and markers are small semi-transparent badges offset to
+the element's top-left corner so icon + name stay visible.
+
 v3.0 simplified UI (Pobitra's order): NO long name list. The
 screenshot carries a number badge on every tappable spot; below it
 only the 10 most-likely-needed spots are buttons (ranked by keyword:
@@ -25,7 +32,7 @@ HAS_UIA = uia.HAS_UIA
 
 PAGE_SIZE = 24          # legacy page size (kept for compatibility)
 TOP_SIZE = 10           # smart-priority buttons shown in front (v3.0)
-_MAX_TOTAL = 96         # across all windows
+_MAX_TOTAL = 160        # across all windows (v3.1: mark everything)
 
 # Fallback names for unnamed-but-clickable elements (e.g. icon buttons).
 _TYPE_NAMES = {
@@ -33,17 +40,21 @@ _TYPE_NAMES = {
     "ComboBox": "Dropdown", "CheckBox": "Checkbox",
     "RadioButton": "Option", "MenuItem": "Menu item",
     "TabItem": "Tab", "ListItem": "Item", "TreeItem": "Item",
-    "SplitButton": "Button",
+    "SplitButton": "Button", "DataItem": "Item",
+    "HeaderItem": "Item", "Custom": "Item", "Text": "Item",
+    "Image": "Item",
 }
 # Window classes that are shell surfaces, scanned but deprioritized
 # (taskbar / tray / desktop icons) - still tappable by number.
 _SHELL_CLASSES = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd",
                   "Progman", "WorkerW", "NotifyIconOverflowWindow"}
 # Per-window element caps so one huge window cannot flood the scan.
-_CAP_FOREGROUND = 64
-_CAP_POPUP = 32
-_CAP_OTHER = 16
-_CAP_SHELL = 24
+_CAP_FOREGROUND = 96
+_CAP_POPUP = 48
+_CAP_OTHER = 32
+_CAP_SHELL = 64
+_CAP_DESKTOP = 120      # every desktop icon gets a number (v3.1)
+_DESKTOP_CLASSES = {"Progman", "WorkerW"}
 
 # Last scan: [{name, name_raw, type, rect, center, is_field,
 #              runtime_id, hwnd, window_title, priority}]
@@ -59,8 +70,8 @@ def _clean(name, limit=30):
 def _window_priority(win, fg_hwnd, screen_w, screen_h):
     """0=foreground, 1=popup/dialog, 2=other window, 3=shell surface.
 
-    Returns (priority, hwnd, title, cap) or None to skip the window
-    (minimized / off-screen / invisible).
+    Returns (priority, hwnd, title, cap, is_desktop) or None to
+    skip the window (minimized / off-screen / invisible).
     """
     left, top, right, bottom = win["rect"]
     # Minimized windows sit far off-screen; skip anything not visible.
@@ -70,49 +81,141 @@ def _window_priority(win, fg_hwnd, screen_w, screen_h):
         return None
     hwnd, title, cls = win["hwnd"], _clean(win["title"], 60), \
         win["class_name"]
+    is_desktop = cls in _DESKTOP_CLASSES
+    if is_desktop:
+        # Desktop is shell even when it is the foreground window:
+        # it needs the all-types pass + the big cap, not fg rules.
+        return 3, hwnd, title or "Desktop", _CAP_DESKTOP, True
     if hwnd and hwnd == fg_hwnd:
-        return 0, hwnd, title, _CAP_FOREGROUND
+        return 0, hwnd, title, _CAP_FOREGROUND, False
     if cls in _SHELL_CLASSES:
-        return 3, hwnd, title or "Taskbar", _CAP_SHELL
+        return 3, hwnd, title or "Taskbar", _CAP_SHELL, False
     # Popup/dialog heuristic: dialog class, or a small window.
     small = (right - left) < screen_w * 0.6 and \
         (bottom - top) < screen_h * 0.6
     if cls == "#32770" or small:
-        return 1, hwnd, title, _CAP_POPUP
-    return 2, hwnd, title, _CAP_OTHER
+        return 1, hwnd, title, _CAP_POPUP, False
+    return 2, hwnd, title, _CAP_OTHER, False
+
+
+def _add_item(items, seen, data, hwnd, title, priority,
+              screen_w, screen_h, desktop=False):
+    """Validate + dedupe + append one element. True if added.
+
+    Dedupe is by runtime id, then exact name+rect - never by coarse
+    grid buckets, which could merge two distinct neighbouring icons.
+    """
+    left, top, right, bottom = data["rect"]
+    width, height = right - left, bottom - top
+    if width <= 2 or height <= 2:
+        return False
+    if width > screen_w or height > screen_h:
+        return False  # full-window container, not a tap target
+    cx, cy = data["center"]
+    if not (0 <= cx < screen_w and 0 <= cy < screen_h):
+        return False  # off-screen (scrolled away / other monitor)
+    name = _clean(data["name_raw"]) or \
+        _TYPE_NAMES.get(data["type"], data["type"])
+    rid = data.get("runtime_id") or ()
+    if rid and ("rid", rid) in seen:
+        return False
+    key = (name.lower(), left, top, right, bottom)
+    if key in seen:
+        return False
+    # Same name whose centre sits inside an already-marked item is
+    # the same icon seen twice (icon + its label element).
+    for it in items:
+        if it["name"].lower() != name.lower():
+            continue
+        l, t, r, b = it["rect"]
+        if l - 4 <= cx <= r + 4 and t - 4 <= cy <= b + 4:
+            return False
+        icx, icy = it["center"]
+        if abs(icx - cx) <= 10 and abs(icy - cy) <= 10:
+            return False
+        # Icon + its name label below it: same name, columns overlap,
+        # small vertical gap - one icon, not two tap targets.
+        overlap_x = min(r, right) - max(l, left)
+        gap_y = max(t - bottom, top - b, 0)
+        if overlap_x > 0.4 * min(r - l, right - left) and gap_y <= 40:
+            return False
+    seen.add(key)
+    if rid:
+        seen.add(("rid", rid))
+    items.append({
+        "name": name, "name_raw": data["name_raw"],
+        "type": data["type"], "rect": data["rect"],
+        "center": data["center"], "is_field": data["is_field"],
+        "runtime_id": rid, "hwnd": hwnd,
+        "window_title": title, "priority": priority,
+        "desktop": desktop,
+    })
+    return True
+
+
+def _scan_desktop(session, win_el, hwnd, title, cap,
+                  screen_w, screen_h, seen):
+    """EVERY desktop icon/folder/file gets a number (v3.1).
+
+    Explorer does not expose all desktop icons as ListItems: some
+    folders, files and system icons (This PC, boot.img, a plain
+    folder like TSB) arrive as DataItem/Custom/Text/Image, and some
+    visible icons are even flagged offscreen. So: walk ALL
+    descendants, keep named icon-sized elements whose rect is really
+    on screen. Containers (List/Pane/Group/Window, huge rects) and
+    unnamed decorations are skipped; icon+label duplicates merge by
+    name+overlap in _add_item, preferring the larger (icon) rect by
+    sorting biggest-first within each name.
+    """
+    cands = []
+    for el in session.find_all_descendants(win_el, limit=3000):
+        data = uia.element_data_any(el)
+        if data is None or not data["name_raw"]:
+            continue
+        if data["type"] in ("List", "Pane", "Group", "Window",
+                            "Menu", "MenuBar", "ToolBar", "Tab",
+                            "Tree", "DataGrid", "Table", "Document",
+                            "ScrollBar", "StatusBar", "TitleBar"):
+            continue
+        left, top, right, bottom = data["rect"]
+        width, height = right - left, bottom - top
+        # Icon cell: roughly 24..240 wide, 24..220 tall. A name
+        # label alone is shorter; both are acceptable tap targets
+        # (double-clicking the label opens the icon too).
+        if not (20 <= width <= 260 and 14 <= height <= 240):
+            continue
+        cx, cy = data["center"]
+        if not (0 <= cx < screen_w and 0 <= cy < screen_h):
+            continue
+        cands.append(data)
+    # Clickable types first, then larger rects (the icon itself
+    # before its label), so merged duplicates keep the best target.
+    cands.sort(key=lambda d: (d["type"] not in uia.TYPE_NAMES,
+                              -(d["rect"][2] - d["rect"][0]) *
+                              (d["rect"][3] - d["rect"][1])))
+    items = []
+    for data in cands:
+        if len(items) >= cap:
+            break
+        _add_item(items, seen, data, hwnd, title, 3,
+                  screen_w, screen_h, desktop=True)
+    return items
 
 
 def _scan_window(session, win_el, priority, hwnd, title, cap,
-                 screen_w, screen_h, seen):
+                 screen_w, screen_h, seen, is_desktop=False):
+    if is_desktop:
+        return _scan_desktop(session, win_el, hwnd, title, cap,
+                             screen_w, screen_h, seen)
     items = []
-    for el in session.find_clickable(win_el, limit=cap * 8):
+    for el in session.find_clickable(win_el, limit=cap * 12):
         if len(items) >= cap:
             break
         data = uia.element_data(el)
         if data is None:
             continue
-        left, top, right, bottom = data["rect"]
-        width, height = right - left, bottom - top
-        if width <= 2 or height <= 2:
-            continue
-        if width > screen_w or height > screen_h:
-            continue  # full-window container, not a tap target
-        cx, cy = data["center"]
-        if not (0 <= cx < screen_w and 0 <= cy < screen_h):
-            continue  # off-screen (scrolled away / other monitor)
-        name = _clean(data["name_raw"]) or \
-            _TYPE_NAMES.get(data["type"], data["type"])
-        key = (name.lower(), left // 4, top // 4, right // 4, bottom // 4)
-        if key in seen:
-            continue
-        seen.add(key)
-        items.append({
-            "name": name, "name_raw": data["name_raw"],
-            "type": data["type"], "rect": data["rect"],
-            "center": data["center"], "is_field": data["is_field"],
-            "runtime_id": data["runtime_id"], "hwnd": hwnd,
-            "window_title": title, "priority": priority,
-        })
+        _add_item(items, seen, data, hwnd, title, priority,
+                  screen_w, screen_h)
     return items
 
 
@@ -121,7 +224,7 @@ def scan():
 
     Scans all visible top-level windows (foreground, popups/dialogs,
     other windows, taskbar), merges + dedupes, prioritizes foreground
-    and popups first, caps at 96. Reading order within each priority.
+    and popups first, caps at 160. Reading order within each priority.
     """
     global _cache, _window_title
     if not uia.HAS_UIA:
@@ -142,18 +245,21 @@ def scan():
                 meta = _window_priority(win, fg_hwnd, screen_w, screen_h)
                 if meta is not None:
                     ranked.append((meta[0], win_el, meta[1], meta[2],
-                                   meta[3]))
-            ranked.sort(key=lambda r: r[0])
-            fg_title = next((t for p, _w, _h, t, _c in ranked if p == 0),
-                            "")
-            for priority, win_el, hwnd, title, cap in ranked:
+                                   meta[3], meta[4]))
+            # Collection order: foreground, popups, SHELL (desktop +
+            # taskbar - never starved by a huge app window), then
+            # other windows. Display order is sorted afterwards.
+            order = {0: 0, 1: 1, 3: 2, 2: 3}
+            ranked.sort(key=lambda r: order.get(r[0], 4))
+            fg_title = next((t for p, _w, _h, t, _c, _d in ranked
+                             if p == 0), "")
+            for priority, win_el, hwnd, title, cap, is_desk in ranked:
                 found = _scan_window(session, win_el, priority, hwnd,
-                                     title, cap, screen_w, screen_h, seen)
+                                     title, cap, screen_w, screen_h,
+                                     seen, is_desktop=is_desk)
                 if found:
                     scanned += 1
                     items.extend(found)
-                if len(items) >= _MAX_TOTAL * 2:
-                    break
         # Foreground + popups first; reading order inside each group.
         items.sort(key=lambda it: (it["priority"],
                                    it["rect"][1] // 28, it["rect"][0]))
@@ -280,6 +386,13 @@ def click_cached(index):
                 time.sleep(0.4)
         except Exception:
             pass
+    if item.get("desktop"):
+        # Desktop icon/folder/file: double-click opens it. Invoke
+        # would only SELECT some icons (SelectionItem), and label-
+        # derived targets have no invokable element at all.
+        input_control.move_to(cx, cy)
+        input_control.click("left", 2)
+        return item
     if uia.invoke_item(item) and not item["is_field"]:
         return item
     # Fields (and invoke failures): real mouse click so the cursor

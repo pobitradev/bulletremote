@@ -114,35 +114,71 @@ def _badge_font(size):
         return ImageFont.load_default()
 
 
-def capture_scan_frame(markers, max_width=1600, quality=85):
-    """Full-screen JPEG with numbered Smart Scan badges drawn on it.
+def capture_scan_frame(markers, max_width=1600, quality=88):
+    """Full-screen JPEG with numbered Smart Scan markers (v3.1).
 
-    markers: [(number, center_x, center_y, is_field), ...] in real
-    screen coordinates. Yellow badge = tap target, blue = text field.
-    Smart Scan always uses the full view (zoom would misplace badges).
+    markers: [(number, rect, is_field), ...] in real screen
+    coordinates, rect = (left, top, right, bottom). Legacy
+    (number, center_x, center_y, is_field) is also accepted.
+
+    Markers are SMALL and SEMI-TRANSPARENT, offset to the element's
+    top-left corner with a little arrow pointing at it, so the icon
+    and its name stay clearly visible underneath. Yellow = tap
+    target, blue = text field. Number stays bold/readable on phone.
     """
-    img = _grab_rgb()
+    img = _grab_rgb().convert("RGBA")
     scale = 1.0
     if img.width > max_width:
         scale = max_width / img.width
         img = img.resize((max_width, int(img.height * scale)),
                          Image.LANCZOS)
-    d = ImageDraw.Draw(img)
-    r = max(15, int(19 * scale) + 6)
-    font = _badge_font(int(r * 1.15))
-    for number, cx, cy, is_field in markers:
-        x, y = int(cx * scale), int(cy * scale)
-        x = max(r, min(img.width - r, x))
-        y = max(r, min(img.height - r, y))
-        fill = (30, 120, 255) if is_field else (255, 210, 0)
-        d.ellipse([x - r, y - r, x + r, y + r], fill=fill,
-                  outline=(220, 0, 0), width=3)
+    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(overlay)
+    # Small badge: ~26px across on the sent image (was ~50px solid).
+    r = max(11, int(13 * scale) + 4)
+    font = _badge_font(int(r * 1.25))
+    for marker in markers:
+        if len(marker) == 3:
+            number, rect, is_field = marker
+            left, top, right, bottom = rect
+        else:
+            number, cx, cy, is_field = marker
+            left = right = cx
+            top = bottom = cy
+        # Anchor: element's top-left corner; badge sits up-left of
+        # it, mostly OUTSIDE the element, arrow points back in.
+        ax, ay = int(left * scale), int(top * scale)
+        x = max(r + 1, min(img.width - r - 1, ax - r // 2))
+        y = max(r + 1, min(img.height - r - 1, ay - r // 2))
+        fill = (30, 120, 255, 185) if is_field else (255, 210, 0, 185)
+        # Arrow from badge edge toward the element corner/centre.
+        tx = max(0, min(img.width - 1,
+                        int((left + min(right - left, 36)) * scale)))
+        ty = max(0, min(img.height - 1,
+                        int((top + min(bottom - top, 28)) * scale)))
+        if abs(tx - x) + abs(ty - y) > r:
+            d.line([x, y, tx, ty], fill=(220, 0, 0, 200), width=2)
+            d.polygon([(tx, ty), (tx - 7, ty - 2), (tx - 2, ty - 7)],
+                      fill=(220, 0, 0, 210))
         text = str(number)
         bbox = d.textbbox((0, 0), text, font=font)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        # Pill badge: widens for 2-3 digit numbers, height stays small.
+        hw = max(r, int(tw / 2) + 6)
+        x = max(hw + 1, min(img.width - hw - 1, x))
+        d.rounded_rectangle([x - hw, y - r, x + hw, y + r],
+                            radius=r, fill=fill,
+                            outline=(220, 0, 0, 220), width=2)
+        # Slight dark halo behind digits for phone readability.
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            d.text((x - tw / 2 - bbox[0] + dx,
+                    y - th / 2 - bbox[1] + dy), text,
+                   fill=(0, 0, 0, 160) if not is_field
+                   else (255, 255, 255, 140), font=font)
         d.text((x - tw / 2 - bbox[0], y - th / 2 - bbox[1]), text,
-               fill=(255, 255, 255) if is_field else (0, 0, 0),
-               font=font)
+               fill=(255, 255, 255, 255) if is_field
+               else (0, 0, 0, 255), font=font)
+    img = Image.alpha_composite(img, overlay).convert("RGB")
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=int(quality), optimize=True)
     return buf.getvalue()

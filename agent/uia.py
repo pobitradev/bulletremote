@@ -26,8 +26,25 @@ TYPE_NAMES = {
     50000: "Button", 50002: "CheckBox", 50003: "ComboBox",
     50004: "Edit", 50005: "Hyperlink", 50007: "ListItem",
     50011: "MenuItem", 50013: "RadioButton", 50019: "TabItem",
-    50024: "TreeItem", 50031: "SplitButton",
+    50024: "TreeItem", 50029: "DataItem", 50031: "SplitButton",
+    50035: "HeaderItem",
 }
+# Every UIA control type (v3.1): desktop icons are NOT always
+# ListItems - Explorer exposes some folders/files/system icons as
+# DataItem/Custom/Text/Image depending on view + Windows build, and
+# those were silently missed. The desktop pass walks ALL types.
+ANY_TYPE_NAMES = dict(TYPE_NAMES)
+ANY_TYPE_NAMES.update({
+    50001: "Calendar", 50006: "Image", 50008: "List",
+    50009: "Menu", 50010: "MenuBar", 50012: "ProgressBar",
+    50014: "ScrollBar", 50015: "Slider", 50016: "Spinner",
+    50017: "StatusBar", 50018: "Tab", 50020: "Text",
+    50021: "ToolBar", 50022: "ToolTip", 50023: "Tree",
+    50025: "Custom", 50026: "Group", 50027: "Thumb",
+    50028: "DataGrid", 50030: "Document", 50032: "Window",
+    50033: "Pane", 50034: "Header", 50036: "Table",
+    50037: "TitleBar", 50038: "Separator",
+})
 CLICKABLE_IDS = tuple(TYPE_NAMES)
 FIELD_TYPES = {"Edit", "ComboBox"}
 
@@ -82,6 +99,25 @@ class _Session:
         try:
             arr = root_element.FindAll(_SCOPE_DESCENDANTS,
                                        self.clickable_condition())
+        except Exception:
+            return []
+        out = []
+        try:
+            count = min(int(arr.Length), limit)
+        except Exception:
+            return []
+        for i in range(count):
+            try:
+                out.append(arr.GetElement(i))
+            except Exception:
+                continue
+        return out
+
+    def find_all_descendants(self, root_element, limit=2000):
+        """ALL descendant elements, any control type (desktop pass)."""
+        try:
+            arr = root_element.FindAll(_SCOPE_DESCENDANTS,
+                                       self.uia.CreateTrueCondition())
         except Exception:
             return []
         out = []
@@ -155,6 +191,34 @@ def element_data(el):
         return None
 
 
+def element_data_any(el):
+    """Plain-data snapshot for ANY control type (v3.1 desktop pass).
+
+    Unlike element_data() this does not reject unknown/non-clickable
+    types; the caller decides what is icon-like. Offscreen elements
+    are still reported (flagged) because Explorer marks some visible
+    desktop icons offscreen in the UIA tree - the caller checks the
+    rect against the real screen instead.
+    """
+    try:
+        type_id = int(el.CurrentControlType)
+        left, top, right, bottom = _rect(el)
+        return {
+            "name_raw": (el.CurrentName or "").strip(),
+            "type": ANY_TYPE_NAMES.get(type_id, f"Type{type_id}"),
+            "type_id": type_id,
+            "rect": (left, top, right, bottom),
+            "center": ((left + right) // 2, (top + bottom) // 2),
+            "is_field": False,
+            "runtime_id": _runtime_id(el),
+            "enabled": bool(el.CurrentIsEnabled),
+            "offscreen": bool(el.CurrentIsOffscreen),
+            "class_name": el.CurrentClassName or "",
+        }
+    except Exception:
+        return None
+
+
 def window_data(el):
     """Plain-data snapshot of a top-level window element."""
     try:
@@ -206,7 +270,7 @@ def invoke_item(item):
             if root is None:
                 root = s.uia.GetRootElement()
             best, best_score = None, None
-            for el in s.find_clickable(root, limit=600):
+            for el in s.find_clickable(root, limit=1200):
                 data = element_data(el)
                 if data is None or data["type"] != item.get("type"):
                     continue

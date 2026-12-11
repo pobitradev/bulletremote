@@ -470,8 +470,7 @@ def register(app, cfg):
         items = smart_scan.top_items(page)
         # Badges for EVERY spot, numbered globally (1..N): typing a
         # number taps that exact spot, buttons show only the top 10.
-        markers = [(i + 1, it["center"][0], it["center"][1],
-                    it["is_field"])
+        markers = [(i + 1, it["rect"], it["is_field"])
                    for i, it in enumerate(elements)]
         try:
             data = await asyncio.to_thread(
