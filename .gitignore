@@ -15,3 +15,6 @@ __pycache__/
 
 # Update backups
 *-backup-*/
+
+# Project-local packages (installed on the PC)
+vendor/

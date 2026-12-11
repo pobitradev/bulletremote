@@ -1,4 +1,4 @@
-"""Robust auto-install of missing Python packages (v2.5).
+"""Robust auto-install of missing Python packages (v2.7: vendor folder).
 
 Why this exists: on the user's PC, pywinauto never actually got
 installed by the old quiet pip call, so Smart Scan / Click by Name
@@ -17,6 +17,7 @@ v2.5 rules:
 """
 import importlib
 import importlib.util
+import os
 import subprocess
 import sys
 import threading
@@ -30,19 +31,43 @@ PACKAGES = [
     ("certifi", "certifi>=2024.0"),
 ]
 
+PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VENDOR_DIR = os.path.join(PROJECT_DIR, "vendor")
+
+
+def ensure_vendor_path():
+    """Put project-local vendor/ first on sys.path (v2.7).
+
+    Packages installed with pip --target vendor live inside the project
+    folder, so this Python always finds them - fixing "installed, but
+    Python still cannot import it" when pip put them somewhere else.
+    """
+    if VENDOR_DIR not in sys.path:
+        sys.path.insert(0, VENDOR_DIR)
+    return VENDOR_DIR
+
+
+ensure_vendor_path()
+
 _INSTALL_LOCK = threading.Lock()
 _PIP_TIMEOUT = 600
 
 
+LAST_IMPORT_ERROR = {}
+
+
 def is_available(import_name):
     """True only if the package really imports."""
+    ensure_vendor_path()
     try:
         importlib.invalidate_caches()
         if importlib.util.find_spec(import_name) is None:
             return False
         importlib.import_module(import_name)
+        LAST_IMPORT_ERROR.pop(import_name, None)
         return True
-    except Exception:
+    except Exception as e:
+        LAST_IMPORT_ERROR[import_name] = f"{type(e).__name__}: {e}"
         return False
 
 
@@ -147,14 +172,17 @@ def _install_one(import_name, req, progress_cb=None):
 
     base = [sys.executable, "-m", "pip", "install",
             "--disable-pip-version-check", "--no-input"]
+    os.makedirs(VENDOR_DIR, exist_ok=True)
+    ensure_vendor_path()
     attempts = [
+        ("vendor folder", base + ["--upgrade", "--target", VENDOR_DIR, req]),
         ("normal", base + [req]),
         ("--user", base + ["--user", req]),
-        ("retry", base + [req]),
+        ("vendor retry", base + ["--upgrade", "--target", VENDOR_DIR, req]),
     ]
     last_out = ""
     for label, cmd in attempts:
-        if label != "normal":
+        if label != "vendor folder":
             _notify(progress_cb,
                     f"{import_name}: trying again ({label})...")
         code, out = _run(cmd)
@@ -165,7 +193,8 @@ def _install_one(import_name, req, progress_cb=None):
         if code == 0 and not is_available(import_name):
             # pip says success but import fails: one --user shot may
             # place it where this Python actually looks; loop covers it.
-            last_out = out + f"\nImportError: {import_name} still not importable"
+            err = LAST_IMPORT_ERROR.get(import_name, "unknown import error")
+            last_out = out + f"\nImportError: {import_name}: {err}"
     return False, plain_reason(last_out), _tail(last_out)
 
 
@@ -195,9 +224,11 @@ def install_packages(only=None, progress_cb=None):
                 _notify(progress_cb, f"✅ {import_name} installed.")
             else:
                 failed.append((import_name, reason, tail))
+                detail = LAST_IMPORT_ERROR.get(import_name, "")
                 _notify(progress_cb,
                         f"⚠️ {import_name} could not be installed.\n"
-                        f"Reason: {reason}")
+                        f"Reason: {reason}"
+                        + (f"\nExact error: {detail}" if detail else ""))
         if installed:
             reload_feature_modules()
         return {"installed": installed, "failed": failed,

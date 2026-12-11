@@ -1,4 +1,4 @@
-"""BulletRemote v2.6 - Telegram-controlled Windows PC remote agent.
+"""BulletRemote v2.7 - Telegram-controlled Windows PC remote agent.
 
 First run: console setup wizard (bot token + your Telegram user ID).
 After setup: runs quietly in background (use run-hidden.vbs / Startup).
@@ -7,7 +7,10 @@ No UI. Only the configured Telegram user ID can control the PC.
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_BASE = os.path.dirname(os.path.abspath(__file__))
+# Project-local vendor/ first: packages installed there always import.
+sys.path.insert(0, os.path.join(_BASE, "vendor"))
+sys.path.insert(0, _BASE)
 
 from telegram import BotCommand
 from telegram.ext import Application

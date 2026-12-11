@@ -1,4 +1,5 @@
-# BulletRemote v2.6 — Telegram দিয়ে PC Control
+# BulletRemote v2.7 — Telegram দিয়ে PC Control
+- **📦 Vendor folder fix (v2.7)** — package এখন project folder-এর ভেতরে `vendor/`-এ install হবে, তাই "installed but cannot import" আর হবে না; update-এ vendor folder মুছবে না
 - **🎯 Full-Screen Smart Scan (v2.6)** — শুধু front window না, পুরো screen scan: সব খোলা window, popup/dialog (যেমন Chrome-এর "Restore pages?" bubble আর তার ✖ cross), notification আর taskbar-ও নম্বর পাবে। Foreground + popup সবার আগে, একবারে সর্বোচ্চ 96টা; অন্য window-র নম্বর চাপলে সেই window সামনে এসে click হবে
 - **🧼 Aggressive chat cleanup (v2.6)** — bot-এর পুরনো message আর তোমার command/text message কাজ শেষে নিজে মুছে যাবে; প্রতি ~3 মিনিটে periodic cleanup-এ থাকবে শুধু live card + সর্বশেষ result। Settings-এ **Auto-clean chat ON/OFF** toggle (default ON); 48 ঘণ্টার বেশি পুরনো message Telegram মুছতে দেয় না
 - **🔍 Zoom view (v2.3)** — Full/Top/Bottom/Left/Right/Center/Window-only, phone-এ screen বড় দেখা যাবে, setting মনে থাকবে

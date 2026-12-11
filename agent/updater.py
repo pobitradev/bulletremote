@@ -29,8 +29,8 @@ VERSION_PATH = os.path.join(BASE_DIR, "VERSION")
 NOTICE_PATH = os.path.join(BASE_DIR, ".update_notice.json")
 
 # Files/dirs in the install folder that an update must never overwrite/delete.
-PRESERVE_NAMES = {"config.json", ".update_notice.json", ".bot_messages.json", "agent.pid", "status.txt"}
-SKIP_DIRS = {"__pycache__", ".git"}
+PRESERVE_NAMES = {"vendor", "config.json", ".update_notice.json", ".bot_messages.json", "agent.pid", "status.txt"}
+SKIP_DIRS = {"__pycache__", ".git", "vendor"}
 USER_AGENT = "BulletRemote-Updater"
 
 
