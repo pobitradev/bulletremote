@@ -1,8 +1,10 @@
-# BulletRemote v1.4 — Telegram দিয়ে PC Control
+# BulletRemote v2.0 — Telegram দিয়ে PC Control
 
 ## যা যা পারবে
-- Inline button menu দিয়ে সব কাজ (slash command টাইপ করতে হবে না)
-- Screenshot এক tap-এ, Live Preview প্রতি ৫-১০ সেকেন্ডে update
+- **Live Control Card** — একটাই card: উপরে সবসময় live screen (প্রতি ৪ সেকেন্ডে refresh, Settings থেকে ৩-১০s), নিচে control button; menu বদলালেও screen হারায় না
+- এক tap-এ app খোলা (Chrome/VS Code/Telegram ইত্যাদি auto-detect), script (.py/.js/.bat) run, browser quick button
+- **Type Text, Keys pad, Mouse 3×3 pad, Power (Lock/Sleep/Restart/Shutdown)** — সব Telegram থেকেই
+- Update-এর সময় download progress bar + step (Checking/Downloading/Installing/Restarting) দেখা যাবে
 - App খোলা/বন্ধ, process দেখা ও বন্ধ করা
 - Python (.py) / Node (.js) script run করা, result Telegram-এ
 - Browser-এ URL খোলা, folder/file খোলা

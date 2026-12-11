@@ -1,4 +1,4 @@
-"""BulletRemote v1.4 - Telegram-controlled Windows PC remote agent.
+"""BulletRemote v2.0 - Telegram-controlled Windows PC remote agent.
 
 First run: console setup wizard (bot token + your Telegram user ID).
 After setup: runs quietly in background (use run-hidden.vbs / Startup).
@@ -69,16 +69,12 @@ async def _post_init(app):
                 app.bot, notice["chat_id"])
             tasks.log(f"Update cleanup: {deleted} old bot messages deleted, "
                       f"{failed} failed (may be older than 48h)")
-            msg = await app.bot.send_message(
-                notice["chat_id"],
+            await handlers.send_live_card(
+                app.bot, notice["chat_id"],
                 f"🎉 Update complete! BulletRemote is now "
                 f"<b>v{updater.current_version()}</b> "
-                f"(previously v{notice.get('old_version', '?')}). "
-                "New menu 👇",
-                parse_mode="HTML",
-                reply_markup=menus.main_menu(False),
-            )
-            message_store.track_message(msg)
+                f"(previously v{notice.get('old_version', '?')}).\n"
+                "🔴 Live screen on top, new controls below 👇")
         except Exception as e:
             tasks.log(f"Could not send update notice: {e}")
     else:
@@ -87,13 +83,11 @@ async def _post_init(app):
         chat_id = app.bot_data.get("allowed_user_id")
         if chat_id:
             try:
-                msg = await app.bot.send_message(
-                    chat_id,
+                await handlers.send_live_card(
+                    app.bot, chat_id,
                     f"🟢 PC online — BulletRemote "
-                    f"v{updater.current_version()} is running",
-                    reply_markup=menus.main_menu(False),
-                )
-                message_store.track_message(msg)
+                    f"v{updater.current_version()} is running\n"
+                    "🔴 Live screen on top, control below 👇")
             except Exception as e:
                 tasks.log(f"Could not send startup message: {e}")
 

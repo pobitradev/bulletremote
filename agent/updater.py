@@ -76,11 +76,25 @@ def check_remote_version(timeout=15):
         return resp.read().decode("utf-8", errors="replace").strip()
 
 
-def _download_zip(dest_path, timeout=120):
+def _download_zip(dest_path, timeout=120, progress_cb=None):
+    """Chunked download; progress_cb(percent_or_None, done_bytes, total)."""
     req = urllib.request.Request(ZIP_URL, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp, \
             open(dest_path, "wb") as out:
-        shutil.copyfileobj(resp, out)
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        while True:
+            chunk = resp.read(64 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+            done += len(chunk)
+            if progress_cb:
+                pct = int(done * 100 / total) if total else None
+                try:
+                    progress_cb(pct, done, total)
+                except Exception:
+                    pass  # progress reporting must never break the update
 
 
 def _find_repo_root(extract_dir):
@@ -162,19 +176,26 @@ def _pip_install():
         return False, str(e)
 
 
-def perform_update():
+def perform_update(progress_cb=None):
     """Download + install the latest code. Returns a result dict.
 
     Raises on failure; in that case the old code is left running (download /
     validation failures happen before anything is touched, copy failures
     roll back from the timestamped backup).
+
+    progress_cb(stage, percent, detail) is called from this thread with
+    stage in {"downloading", "installing"}; percent is 0-100 or None.
     """
     old_version = current_version()
     tmp = tempfile.mkdtemp(prefix="bulletremote-update-")
     backup = None
     try:
         zip_path = os.path.join(tmp, "bulletremote.zip")
-        _download_zip(zip_path)
+        _download_zip(zip_path, progress_cb=(
+            (lambda pct, done, total: progress_cb(
+                "downloading", pct,
+                f"{done / 1024:.0f} KB" + (f" / {total / 1024:.0f} KB" if total else "")))
+            if progress_cb else None))
         extract_dir = os.path.join(tmp, "extracted")
         with zipfile.ZipFile(zip_path) as zf:
             # Guard against path traversal in a malicious/corrupt zip.
@@ -184,6 +205,8 @@ def perform_update():
                     raise ValueError("Zip contains an unsafe path — update aborted.")
             zf.extractall(extract_dir)
 
+        if progress_cb:
+            progress_cb("installing", None, "Extracting and validating...")
         root = _find_repo_root(extract_dir)
         new_version = (_read_bytes(os.path.join(root, "VERSION")) or b"") \
             .decode("utf-8", errors="replace").strip() or "?"
@@ -193,6 +216,8 @@ def perform_update():
         new_req = _read_bytes(os.path.join(root, "requirements.txt"))
         requirements_changed = new_req is not None and new_req != old_req
 
+        if progress_cb:
+            progress_cb("installing", None, "Backing up current version...")
         backup = _make_backup()
         try:
             _copy_over(root, BASE_DIR)
@@ -202,6 +227,8 @@ def perform_update():
 
         pip_ok, pip_tail = (True, "")
         if requirements_changed:
+            if progress_cb:
+                progress_cb("installing", None, "Installing new packages (pip)...")
             pip_ok, pip_tail = _pip_install()
 
         return {

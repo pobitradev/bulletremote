@@ -32,7 +32,7 @@ def list_scripts(folder):
         return []
     out = []
     for name in sorted(os.listdir(folder)):
-        if name.lower().endswith((".py", ".js")):
+        if name.lower().endswith((".py", ".js", ".bat")):
             out.append(name)
     return out[:30]
 
@@ -47,8 +47,10 @@ async def run_script(folder, name, timeout=300):
         cmd = [sys.executable, path]
     elif name.lower().endswith(".js"):
         cmd = ["node", path]
+    elif name.lower().endswith(".bat"):
+        cmd = ["cmd", "/c", path]
     else:
-        return None, 0, "Only .py / .js scripts can be run."
+        return None, 0, "Only .py / .js / .bat scripts can be run."
     start = time.time()
     log(f"Script start: {name}")
     try:
@@ -69,3 +71,23 @@ async def run_script(folder, name, timeout=300):
         return proc.returncode, dur, text[-3000:] or "(no output)"
     except FileNotFoundError as e:
         return None, time.time() - start, f"Runner not found: {e}"
+
+
+def list_all_scripts(cfg):
+    """Scripts from the configured folder + Desktop.
+
+    Returns [(label, folder, name)] - label shows source for Desktop ones.
+    """
+    out, seen = [], set()
+    folders = [(cfg.get("scripts_folder", ""), "")]
+    desktop = os.path.join(os.path.expanduser("~"), "Desktop")
+    if os.path.abspath(desktop) != os.path.abspath(folders[0][0] or "."):
+        folders.append((desktop, " (Desktop)"))
+    for folder, suffix in folders:
+        for name in list_scripts(folder):
+            full = os.path.abspath(os.path.join(folder, name))
+            if full in seen:
+                continue
+            seen.add(full)
+            out.append((name + suffix, folder, name))
+    return out[:40]

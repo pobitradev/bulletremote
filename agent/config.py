@@ -10,7 +10,7 @@ EXAMPLE_PATH = os.path.join(BASE_DIR, "config.example.json")
 DEFAULTS = {
     "screenshot_max_width": 1280,
     "screenshot_jpeg_quality": 70,
-    "live_interval_seconds": 7,
+    "live_interval_seconds": 4,
     "scripts_folder": os.path.join(os.path.expanduser("~"), "Scripts"),
     "script_timeout_seconds": 300,
     "apps": [],

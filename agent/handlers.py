@@ -1,7 +1,18 @@
-"""Telegram handlers: menus, screenshot, live preview, apps, scripts, files."""
+"""Telegram handlers: live control card + all remote actions.
+
+v2.0 design - ONE persistent photo message per chat:
+  top    = live PC screen (photo auto-edited every few seconds)
+  bottom = inline buttons; navigation only swaps caption + keyboard
+           (edit_message_caption / edit_reply_markup), so the screen
+           on top never disappears while controlling.
+
+Only the configured Telegram user ID can do anything.
+"""
 import asyncio
+import io
 import os
 import subprocess
+import time
 import webbrowser
 from datetime import datetime
 
@@ -9,10 +20,14 @@ from telegram import InputMediaPhoto
 from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
-from . import menus, message_store, runtime_state, screenshot, system_info, tasks, updater
+from . import (apps_detect, input_control, menus, message_store,
+               runtime_state, screenshot, system_info, tasks, updater)
+from .config import save_config
 
-# Live preview state per chat: {"task": asyncio.Task, "message_id": int}
-_live = {}
+# Live card state per chat:
+# {message_id, task, hash, caption, markup, live}
+_cards = {}
+_cfg = None  # set by register(); used by send_live_card() from main.py
 
 
 def _authorized(cfg, user_id):
@@ -28,69 +43,192 @@ async def _guard(cfg, update):
     return False
 
 
-def _caption():
-    return f"🖥 {datetime.now():%d %b %Y, %I:%M:%S %p}"
+def _esc(text):
+    return (str(text).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;"))
 
 
-async def _send_screenshot(cfg, chat, reply_markup=None):
-    buf = screenshot.capture_jpeg(cfg["screenshot_max_width"], cfg["screenshot_jpeg_quality"])
-    msg = await chat.send_photo(photo=buf, caption=_caption(), reply_markup=reply_markup)
-    return message_store.track_message(msg)
-
-
-def _stop_live(chat_id):
-    state = _live.pop(chat_id, None)
-    if state:
-        state["task"].cancel()
-
-
-async def _fresh_menu(bot, chat_id, text):
-    """Delete old tracked bot messages, then send a fresh main menu."""
-    _stop_live(chat_id)
-    deleted, failed = await message_store.cleanup(bot, chat_id)
-    if deleted or failed:
-        tasks.log(f"Chat cleanup: {deleted} old bot messages deleted, {failed} failed (may be older than 48h)")
-    msg = await bot.send_message(chat_id, text, parse_mode="HTML",
-                                 reply_markup=menus.main_menu(False))
-    return message_store.track_message(msg)
-
-
-async def _live_loop(cfg, context, chat_id, message_id):
-    interval = max(5, int(cfg.get("live_interval_seconds", 7)))
-    stop_kb = menus.InlineKeyboardMarkup(
-        [[menus.InlineKeyboardButton("⏹ Live Stop", callback_data="live_stop")]])
+def _interval(cfg):
     try:
-        while chat_id in _live:
-            await asyncio.sleep(interval)
-            if chat_id not in _live:
+        return max(3, min(10, int(cfg.get("live_interval_seconds", 4))))
+    except (TypeError, ValueError):
+        return 4
+
+
+def _main_caption(cfg):
+    return (f"🔴 <b>LIVE</b> · BulletRemote v{updater.current_version()} · "
+            f"{datetime.now():%I:%M:%S %p}\n"
+            f"Screen refreshes every {_interval(cfg)}s. Control below 👇")
+
+
+async def _capture(cfg):
+    return await asyncio.to_thread(
+        screenshot.capture_frame,
+        cfg["screenshot_max_width"], cfg["screenshot_jpeg_quality"])
+
+
+async def _edit_card_photo(bot, chat_id, force=False):
+    """Edit the card photo with a fresh screenshot (hash-skip if same)."""
+    state = _cards.get(chat_id)
+    if not state:
+        return False
+    data, digest = await _capture(_cfg)
+    if not force and digest == state.get("hash"):
+        return False
+    try:
+        await bot.edit_message_media(
+            chat_id=chat_id, message_id=state["message_id"],
+            media=InputMediaPhoto(media=io.BytesIO(data),
+                                  caption=state["caption"],
+                                  parse_mode="HTML"),
+            reply_markup=state["markup"],
+        )
+        state["hash"] = digest
+        return True
+    except RetryAfter as e:
+        await asyncio.sleep(e.retry_after + 1)
+        return False
+    except BadRequest as e:
+        if "not modified" in str(e).lower():
+            state["hash"] = digest
+            return False
+        if "not found" in str(e).lower() or "message to edit" in str(e).lower():
+            _stop_card(chat_id)  # card message was deleted
+        return False
+    except TelegramError:
+        return False
+
+
+async def _live_loop(bot, chat_id):
+    try:
+        while True:
+            state = _cards.get(chat_id)
+            if not state or not state.get("live"):
                 break
-            try:
-                buf = screenshot.capture_jpeg(cfg["screenshot_max_width"],
-                                              cfg["screenshot_jpeg_quality"])
-                await context.bot.edit_message_media(
-                    chat_id=chat_id, message_id=message_id,
-                    media=InputMediaPhoto(media=buf, caption="🔴 LIVE " + _caption()),
-                    reply_markup=stop_kb,
-                )
-            except RetryAfter as e:
-                await asyncio.sleep(e.retry_after + 1)
-            except BadRequest:
-                continue  # e.g. media not modified / message gone briefly
-            except TelegramError:
-                continue
+            await asyncio.sleep(_interval(_cfg))
+            state = _cards.get(chat_id)
+            if not state or not state.get("live"):
+                break
+            await _edit_card_photo(bot, chat_id)
     except asyncio.CancelledError:
         pass
 
 
+def _stop_card(chat_id):
+    state = _cards.pop(chat_id, None)
+    if state and state.get("task"):
+        state["task"].cancel()
+
+
+def _ensure_loop(bot, chat_id):
+    state = _cards.get(chat_id)
+    if state and state.get("live") and (
+            not state.get("task") or state["task"].done()):
+        state["task"] = asyncio.create_task(_live_loop(bot, chat_id))
+
+
+async def send_live_card(bot, chat_id, caption=None):
+    """Send a fresh live card and start its refresh loop."""
+    _stop_card(chat_id)
+    caption = caption or _main_caption(_cfg)
+    markup = menus.main_card()
+    try:
+        data, digest = await _capture(_cfg)
+        msg = await bot.send_photo(
+            chat_id, photo=io.BytesIO(data), caption=caption,
+            parse_mode="HTML", reply_markup=markup)
+    except Exception as e:  # screenshot failed (locked screen etc.)
+        tasks.log(f"Screenshot failed, sending text card: {e}")
+        msg = await bot.send_message(
+            chat_id, caption + "\n⚠️ Screenshot unavailable right now "
+            "(is the PC locked?). Tap Refresh in a moment.",
+            parse_mode="HTML", reply_markup=markup)
+        digest = None
+    message_store.track_message(msg)
+    _cards[chat_id] = {"message_id": msg.message_id, "task": None,
+                       "hash": digest, "caption": caption,
+                       "markup": markup, "live": True}
+    _ensure_loop(bot, chat_id)
+    return msg
+
+
+async def _show(bot, chat_id, caption, markup):
+    """Swap caption + bottom keyboard on the card; photo stays on top."""
+    state = _cards.get(chat_id)
+    if not state:
+        return await send_live_card(bot, chat_id, caption)
+    state["caption"] = caption[:1024]
+    state["markup"] = markup
+    try:
+        await bot.edit_message_caption(
+            chat_id=chat_id, message_id=state["message_id"],
+            caption=state["caption"], parse_mode="HTML",
+            reply_markup=markup)
+    except BadRequest as e:
+        if "not modified" in str(e).lower():
+            pass
+        elif "no caption" in str(e).lower() or "not found" in str(e).lower():
+            # Card is a text message or was deleted -> send a fresh card.
+            await send_live_card(bot, chat_id, caption)
+            state = _cards.get(chat_id)
+            if state:
+                state["markup"] = markup
+                try:
+                    await bot.edit_message_reply_markup(
+                        chat_id=chat_id, message_id=state["message_id"],
+                        reply_markup=markup)
+                except TelegramError:
+                    pass
+    except RetryAfter as e:
+        await asyncio.sleep(e.retry_after + 1)
+    except TelegramError:
+        pass
+    return None
+
+
+def _post_action_refresh(bot, chat_id, delay=2.0):
+    """After an action, refresh the screen so the result is visible."""
+    async def _later():
+        await asyncio.sleep(delay)
+        await _edit_card_photo(bot, chat_id, force=True)
+    asyncio.create_task(_later())
+
+
+async def _fresh_card(bot, chat_id, caption=None):
+    """Delete old tracked bot messages, then send a fresh live card."""
+    _stop_card(chat_id)
+    deleted, failed = await message_store.cleanup(bot, chat_id)
+    if deleted or failed:
+        tasks.log(f"Chat cleanup: {deleted} old bot messages deleted, "
+                  f"{failed} failed (may be older than 48h)")
+    return await send_live_card(bot, chat_id, caption)
+
+
+def _open_path(path):
+    if os.path.sep in path or ":" in path:
+        os.startfile(os.path.expandvars(path))  # Windows only
+    else:
+        subprocess.Popen([path], shell=False)
+
+
+def _progress_bar(pct):
+    if pct is None:
+        return "▓▓▓▓▓░░░░░"
+    filled = max(0, min(10, round(pct / 10)))
+    return "▓" * filled + "░" * (10 - filled)
+
+
 def register(app, cfg):
+    global _cfg
+    _cfg = cfg
+
     async def start(update, context):
         if not await _guard(cfg, update):
             return
-        # /start = fresh start: delete old bot messages, show a new menu.
-        await _fresh_menu(
+        await _fresh_card(
             context.bot, update.effective_chat.id,
             f"🖥 <b>BulletRemote v{updater.current_version()}</b> ready!\n"
-            "Control your PC from here. Pick an option from the menu 👇")
+            "Live screen on top, control buttons below 👇")
 
     async def on_callback(update, context):
         if not await _guard(cfg, update):
@@ -98,206 +236,359 @@ def register(app, cfg):
             return
         q = update.callback_query
         await q.answer()
-        message_store.track_message(q.message)  # track menu/status message
+        message_store.track_message(q.message)
         data = q.data or ""
         chat = q.message.chat
         chat_id = chat.id
+        bot = context.bot
+
+        # If the tapped message is a photo and we have no card state
+        # (e.g. after agent restart), adopt it as the live card.
+        if chat_id not in _cards and q.message.photo:
+            _cards[chat_id] = {"message_id": q.message.message_id,
+                               "task": None, "hash": None,
+                               "caption": _main_caption(cfg),
+                               "markup": menus.main_card(), "live": True}
+            _ensure_loop(bot, chat_id)
 
         try:
             if data == "menu":
-                await q.edit_message_text("🖥 <b>BulletRemote Menu</b>", parse_mode="HTML",
-                                          reply_markup=menus.main_menu(chat_id in _live))
+                await _show(bot, chat_id, _main_caption(cfg), menus.main_card())
 
-            elif data == "screenshot":
-                await _send_screenshot(cfg, chat, menus.back_menu())
-                tasks.log("Screenshot sent")
-
-            elif data == "live_start":
-                if chat_id in _live:
-                    await q.edit_message_text("🔴 Live preview is already running.",
-                                              reply_markup=menus.main_menu(True))
-                    return
-                msg = await _send_screenshot(cfg, chat)
-                task = asyncio.create_task(_live_loop(cfg, context, chat_id, msg.message_id))
-                _live[chat_id] = {"task": task, "message_id": msg.message_id}
-                tasks.log("Live preview start")
-                message_store.track_message(await chat.send_message(
-                    f"🔴 Live preview running (every {cfg['live_interval_seconds']}s). "
-                    "Tap below to stop 👇",
-                    reply_markup=menus.InlineKeyboardMarkup(
-                        [[menus.InlineKeyboardButton("⏹ Live Stop", callback_data="live_stop")]])))
-
-            elif data == "live_stop":
-                state = _live.pop(chat_id, None)
+            elif data == "refresh":
+                state = _cards.get(chat_id)
                 if state:
-                    state["task"].cancel()
-                tasks.log("Live preview stop")
-                await q.edit_message_text("⏹ Live preview stopped.", reply_markup=menus.main_menu(False))
+                    state["live"] = True
+                    _ensure_loop(bot, chat_id)
+                    await _show(bot, chat_id, _main_caption(cfg),
+                                menus.main_card())
+                await _edit_card_photo(bot, chat_id, force=True)
 
+            elif data == "start_live":
+                await send_live_card(bot, chat_id)
+                tasks.log("Live card start")
+
+            elif data == "stop_live":
+                state = _cards.get(chat_id)
+                if state:
+                    state["live"] = False
+                    if state.get("task"):
+                        state["task"].cancel()
+                        state["task"] = None
+                await _show(bot, chat_id,
+                            "⏹ <b>Live stopped.</b> Tap Start Live anytime.",
+                            menus.stopped_card())
+                tasks.log("Live card stop")
+
+            # ---------------- Apps (one tap open) ----------------
             elif data == "apps":
-                labels = []
-                for a in cfg.get("apps", []):
-                    running = system_info.is_running(a.get("process_name", ""))
-                    labels.append(("🟢 " if running else "⚪ ") + a["name"])
-                await q.edit_message_text("🚀 <b>Apps</b> — tap to open:",
-                                          parse_mode="HTML",
-                                          reply_markup=menus.list_menu(labels, "app"))
+                apps = await asyncio.to_thread(apps_detect.detect_apps, cfg)
+                for a in apps:
+                    a["running"] = bool(a.get("process_name")) and \
+                        system_info.is_running(a["process_name"])
+                context.user_data["apps"] = apps
+                if not apps:
+                    await _show(bot, chat_id,
+                                "🚀 <b>Apps</b>\nNo known apps found on this PC.",
+                                menus.main_card())
+                else:
+                    await _show(bot, chat_id,
+                                "🚀 <b>Apps</b> — one tap opens it.\n"
+                                "🟢 = already running",
+                                menus.apps_menu(apps))
 
             elif data.startswith("app:"):
-                idx = int(data.split(":")[1])
-                a = cfg["apps"][idx]
-                await q.edit_message_text(
-                    f"🚀 <b>{a['name']}</b>\nWhat would you like to do?", parse_mode="HTML",
-                    reply_markup=menus.InlineKeyboardMarkup([
-                        [menus.InlineKeyboardButton("▶️ Open", callback_data=f"app_open:{idx}"),
-                         menus.InlineKeyboardButton("⏹ Close", callback_data=f"app_close_ask:{idx}")],
-                        [menus.InlineKeyboardButton("⬅️ Main Menu", callback_data="menu")],
-                    ]))
-
-            elif data.startswith("app_open:"):
-                a = cfg["apps"][int(data.split(":")[1])]
+                a = context.user_data["apps"][int(data.split(":")[1])]
                 try:
-                    if os.path.sep in a["path"] or ":" in a["path"]:
-                        os.startfile(a["path"])  # Windows only
-                    else:
-                        subprocess.Popen([a["path"]], shell=False)
+                    await asyncio.to_thread(_open_path, a["path"])
                     tasks.log(f"App open: {a['name']}")
-                    await q.edit_message_text(f"✅ {a['name']} opened.",
-                                              reply_markup=menus.back_menu())
+                    await _show(bot, chat_id,
+                                f"✅ <b>{_esc(a['name'])}</b> opening... "
+                                "watch the screen 👆", menus.main_card())
+                    _post_action_refresh(bot, chat_id)
                 except Exception as e:
-                    await q.edit_message_text(f"❌ {a['name']} could not be opened: {e}",
-                                              reply_markup=menus.back_menu())
+                    await _show(bot, chat_id,
+                                f"❌ {_esc(a['name'])} could not be opened: {_esc(e)}",
+                                menus.main_card())
+
+            elif data == "apps_close":
+                apps = context.user_data.get("apps", [])
+                await _show(bot, chat_id,
+                            "⏹ <b>Close an app</b> — tap to close:",
+                            menus.apps_close_menu(apps))
 
             elif data.startswith("app_close_ask:"):
                 idx = int(data.split(":")[1])
-                a = cfg["apps"][idx]
-                await q.edit_message_text(
-                    f"⚠️ <b>{a['name']}</b> Close it? Unsaved work may be lost.",
-                    parse_mode="HTML",
-                    reply_markup=menus.confirm_menu(f"app_close:{idx}", "⏹ Yes, close it"))
+                a = context.user_data["apps"][idx]
+                await _show(bot, chat_id,
+                            f"⚠️ Close <b>{_esc(a['name'])}</b>? "
+                            "Unsaved work may be lost.",
+                            menus.confirm_menu(f"app_close:{idx}",
+                                               "⏹ Yes, close it", back="apps"))
 
             elif data.startswith("app_close:"):
-                a = cfg["apps"][int(data.split(":")[1])]
+                a = context.user_data["apps"][int(data.split(":")[1])]
                 n = system_info.close_by_process_name(a.get("process_name", ""))
                 tasks.log(f"App close: {a['name']} ({n} process)")
-                await q.edit_message_text(f"⏹ {a['name']} closed ({n} process).",
-                                          reply_markup=menus.back_menu())
+                await _show(bot, chat_id,
+                            f"⏹ <b>{_esc(a['name'])}</b> closed ({n} process).",
+                            menus.main_card())
+                _post_action_refresh(bot, chat_id)
 
+            # ---------------- Scripts ----------------
             elif data == "scripts":
-                names = tasks.list_scripts(cfg.get("scripts_folder", ""))
-                if not names:
-                    await q.edit_message_text(
-                        "🐍 Scripts folder is empty or not found.\n"
-                        f"Folder: <code>{cfg.get('scripts_folder')}</code>\n"
-                        "Set scripts_folder in config.json and put .py/.js files there.",
-                        parse_mode="HTML", reply_markup=menus.back_menu())
+                items = tasks.list_all_scripts(cfg)
+                context.user_data["script_items"] = items
+                if not items:
+                    await _show(
+                        bot, chat_id,
+                        "🐍 <b>Scripts</b>\nNo .py / .js / .bat files found in "
+                        f"<code>{_esc(cfg.get('scripts_folder'))}</code> or Desktop.",
+                        menus.main_card())
                 else:
-                    context.user_data["script_names"] = names
-                    await q.edit_message_text("🐍 <b>Scripts</b> — tap to run:",
-                                              parse_mode="HTML",
-                                              reply_markup=menus.list_menu(names, "script"))
+                    await _show(bot, chat_id,
+                                "🐍 <b>Scripts</b> — tap to run:",
+                                menus.scripts_menu([i[0] for i in items]))
 
             elif data.startswith("script:"):
                 idx = int(data.split(":")[1])
-                name = context.user_data.get("script_names", [])[idx]
-                await q.edit_message_text(
-                    f"⚠️ <b>{name}</b> Run it?", parse_mode="HTML",
-                    reply_markup=menus.confirm_menu(f"script_run:{idx}", "▶️ Yes, run it"))
+                label = context.user_data["script_items"][idx][0]
+                await _show(bot, chat_id,
+                            f"⚠️ Run <b>{_esc(label)}</b>?",
+                            menus.confirm_menu(f"script_run:{idx}",
+                                               "▶️ Yes, run it", back="scripts"))
 
             elif data.startswith("script_run:"):
                 idx = int(data.split(":")[1])
-                name = context.user_data.get("script_names", [])[idx]
-                await q.edit_message_text(f"⏳ <b>{name}</b> running...", parse_mode="HTML")
+                label, folder, name = context.user_data["script_items"][idx]
+                await _show(bot, chat_id,
+                            f"⏳ <b>{_esc(label)}</b> running...",
+                            menus.main_card())
                 code, dur, out = await tasks.run_script(
-                    cfg["scripts_folder"], name, int(cfg.get("script_timeout_seconds", 300)))
+                    folder, name, int(cfg.get("script_timeout_seconds", 300)))
                 status = "✅" if code == 0 else "❌"
                 message_store.track_message(await chat.send_message(
-                    f"{status} <b>{name}</b>\nExit code: {code} · Time: {dur:.1f}s\n\n"
-                    f"<pre>{_esc(out)}</pre>", parse_mode="HTML",
-                    reply_markup=menus.back_menu()))
+                    f"{status} <b>{_esc(label)}</b>\nExit code: {code} · "
+                    f"Time: {dur:.1f}s\n\n<pre>{_esc(out)}</pre>",
+                    parse_mode="HTML"))
+                await _show(bot, chat_id, _main_caption(cfg), menus.main_card())
+                _post_action_refresh(bot, chat_id, delay=1)
 
+            # ---------------- Browser ----------------
             elif data == "browser":
-                context.user_data["awaiting_url"] = True
-                await q.edit_message_text(
-                    "🌐 Which URL should I open? Send the link in a message (starting with https://).",
-                    reply_markup=menus.back_menu())
+                await _show(bot, chat_id,
+                            "🌐 <b>Browser</b> — tap a site to open it:",
+                            menus.browser_menu())
+
+            elif data.startswith("url:"):
+                key = data.split(":", 1)[1]
+                url = dict((k, u) for _, k, u in menus.QUICK_SITES)[key]
+                await asyncio.to_thread(webbrowser.open, url)
+                tasks.log(f"Browser open: {url}")
+                await _show(bot, chat_id,
+                            f"🌐 Opening <b>{_esc(url)}</b>... watch the screen 👆",
+                            menus.main_card())
+                _post_action_refresh(bot, chat_id, delay=3)
+
+            elif data == "url_custom":
+                context.user_data["awaiting"] = "url"
+                await _show(bot, chat_id,
+                            "🔗 Send the URL in a message now "
+                            "(e.g. youtube.com) and I will open it.",
+                            menus.main_card())
+
+            # ---------------- Type text / keys / mouse ----------------
+            elif data == "type_text":
+                context.user_data["awaiting"] = "type"
+                await _show(bot, chat_id,
+                            "⌨️ <b>Type Text</b>\nSend your text in a message "
+                            "and I will type it into the focused window on the PC.",
+                            menus.main_card())
+
+            elif data == "keys":
+                await _show(bot, chat_id,
+                            "🎹 <b>Keys</b> — tap to press on the PC:",
+                            menus.keys_menu())
+
+            elif data.startswith("key:"):
+                name = data.split(":", 1)[1]
+                await asyncio.to_thread(input_control.press_key, name)
+                tasks.log(f"Key press: {name}")
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            elif data.startswith("hotkey:"):
+                combo = data.split(":", 1)[1].split("+")
+                await asyncio.to_thread(input_control.hotkey, *combo)
+                tasks.log(f"Hotkey: {'+'.join(combo)}")
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            elif data == "mouse":
+                await _show(bot, chat_id,
+                            "🖱 <b>Mouse</b>\nTap a zone to move the cursor "
+                            "there, then tap Click.",
+                            menus.mouse_menu())
+
+            elif data.startswith("zone:"):
+                c, r = int(data[5]), int(data[6])
+                await asyncio.to_thread(input_control.move_to_zone, c, r)
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            elif data.startswith("click:"):
+                kind = data.split(":", 1)[1]
+                if kind == "double":
+                    await asyncio.to_thread(input_control.click, "left", 2)
+                else:
+                    await asyncio.to_thread(input_control.click, kind, 1)
+                tasks.log(f"Mouse click: {kind}")
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            elif data.startswith("scroll:"):
+                amount = 5 if data.endswith("up") else -5
+                await asyncio.to_thread(input_control.scroll, amount)
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            # ---------------- System ----------------
+            elif data == "system":
+                await _show(bot, chat_id,
+                            "🖥 <b>System</b> — pick an option:",
+                            menus.system_menu())
 
             elif data == "status":
-                await q.edit_message_text(
-                    system_info.system_status()
-                    + f"\nBulletRemote: <b>v{updater.current_version()}</b>",
-                    parse_mode="HTML", reply_markup=menus.back_menu())
+                text = await asyncio.to_thread(system_info.system_status)
+                await _show(bot, chat_id,
+                            text + f"\nBulletRemote: <b>v{updater.current_version()}</b>",
+                            menus.system_menu())
 
             elif data == "processes":
                 procs = system_info.top_processes(10)
                 context.user_data["procs"] = procs
                 labels = [f"{name} · {mem} MB" for _, name, mem in procs]
-                await q.edit_message_text("⚙️ <b>Top Processes</b> (by RAM) — tap to close:",
-                                          parse_mode="HTML",
-                                          reply_markup=menus.list_menu(labels, "proc"))
+                await _show(bot, chat_id,
+                            "⚙️ <b>Top Processes</b> (by RAM) — tap to close:",
+                            menus.list_menu(labels, "proc", back="system"))
 
             elif data.startswith("proc:"):
                 idx = int(data.split(":")[1])
                 pid, name, mem = context.user_data["procs"][idx]
-                await q.edit_message_text(
-                    f"⚠️ <b>{name}</b> (PID {pid}) Close it?", parse_mode="HTML",
-                    reply_markup=menus.confirm_menu(f"proc_kill:{idx}", "⏹ Yes, close it"))
+                await _show(bot, chat_id,
+                            f"⚠️ Close <b>{_esc(name)}</b> (PID {pid})?",
+                            menus.confirm_menu(f"proc_kill:{idx}",
+                                               "⏹ Yes, close it",
+                                               back="processes"))
 
             elif data.startswith("proc_kill:"):
                 idx = int(data.split(":")[1])
                 pid, name, mem = context.user_data["procs"][idx]
                 try:
-                    killed = system_info.kill_process(pid)
+                    killed = await asyncio.to_thread(system_info.kill_process, pid)
                     tasks.log(f"Process kill: {killed} PID {pid}")
-                    await q.edit_message_text(f"⏹ {killed} closed.",
-                                              reply_markup=menus.back_menu())
+                    await _show(bot, chat_id, f"⏹ {_esc(killed)} closed.",
+                                menus.main_card())
+                    _post_action_refresh(bot, chat_id, delay=1)
                 except Exception as e:
-                    await q.edit_message_text(f"❌ Could not close it: {e}",
-                                              reply_markup=menus.back_menu())
+                    await _show(bot, chat_id,
+                                f"❌ Could not close it: {_esc(e)}",
+                                menus.main_card())
 
             elif data == "files":
                 labels = [f["name"] for f in cfg.get("files", [])]
-                await q.edit_message_text("📁 <b>Files / Folders</b> — tap to open:",
-                                          parse_mode="HTML",
-                                          reply_markup=menus.list_menu(labels, "file"))
+                await _show(bot, chat_id,
+                            "📁 <b>Files / Folders</b> — tap to open:",
+                            menus.list_menu(labels, "file", back="system"))
 
             elif data.startswith("file:"):
                 f = cfg["files"][int(data.split(":")[1])]
                 try:
-                    os.startfile(f["path"])  # Windows only
+                    await asyncio.to_thread(_open_path, f["path"])
                     tasks.log(f"File/folder open: {f['name']}")
-                    await q.edit_message_text(f"📁 {f['name']} opened.",
-                                              reply_markup=menus.back_menu())
+                    await _show(bot, chat_id,
+                                f"📁 <b>{_esc(f['name'])}</b> opening... 👆",
+                                menus.main_card())
+                    _post_action_refresh(bot, chat_id)
                 except Exception as e:
-                    await q.edit_message_text(f"❌ Could not open it: {e}",
-                                              reply_markup=menus.back_menu())
+                    await _show(bot, chat_id,
+                                f"❌ Could not open it: {_esc(e)}",
+                                menus.main_card())
 
             elif data == "log":
-                await q.edit_message_text(f"📜 <b>Task Log</b>\n\n<pre>{_esc(tasks.recent_log())}</pre>",
-                                          parse_mode="HTML", reply_markup=menus.back_menu())
+                await _show(bot, chat_id,
+                            f"📜 <b>Task Log</b>\n\n<pre>{_esc(tasks.recent_log(10))}</pre>",
+                            menus.system_menu())
 
+            # ---------------- Power ----------------
+            elif data == "power":
+                await _show(bot, chat_id,
+                            "🔌 <b>Power</b> — careful, these affect the whole PC:",
+                            menus.power_menu())
+
+            elif data.startswith("power:"):
+                action = data.split(":", 1)[1]
+                labels = {"lock": "🔒 Lock the PC", "sleep": "😴 Put PC to sleep",
+                          "restart": "🔄 Restart the PC",
+                          "shutdown": "⏻ Shut down the PC"}
+                await _show(bot, chat_id,
+                            f"⚠️ {labels[action]}?",
+                            menus.confirm_menu(f"power_do:{action}",
+                                               "✅ Yes", back="power"))
+
+            elif data.startswith("power_do:"):
+                action = data.split(":", 1)[1]
+                if action in ("restart", "shutdown"):
+                    # Double confirmation for destructive power actions.
+                    await _show(
+                        bot, chat_id,
+                        f"🚨 <b>Really {action} the PC?</b>\n"
+                        "Unsaved work will be lost and BulletRemote will go offline"
+                        + (" until the PC is back on." if action == "restart"
+                           else " until you turn the PC on again."),
+                        menus.confirm_menu(f"power_final:{action}",
+                                           f"🚨 Yes, {action} now", back="power"))
+                else:
+                    await _do_power(bot, chat_id, action)
+
+            elif data.startswith("power_final:"):
+                await _do_power(bot, chat_id, data.split(":", 1)[1])
+
+            # ---------------- Settings ----------------
             elif data == "settings":
-                await q.edit_message_text(
-                    f"🔧 <b>Settings</b>\n\nVersion: <b>v{updater.current_version()}</b>\n"
-                    f"Live interval: {cfg['live_interval_seconds']}s\n"
-                    f"Screenshot width: {cfg['screenshot_max_width']}px · quality {cfg['screenshot_jpeg_quality']}\n"
-                    f"Scripts folder: <code>{cfg.get('scripts_folder')}</code>\n\n"
-                    "To change these, edit config.json on the PC and restart the agent.",
-                    parse_mode="HTML", reply_markup=menus.settings_menu())
+                await _show(bot, chat_id,
+                            f"🔧 <b>Settings</b>\n\n"
+                            f"Version: <b>v{updater.current_version()}</b>\n"
+                            f"Live refresh: {_interval(cfg)}s\n"
+                            f"Scripts folder: <code>{_esc(cfg.get('scripts_folder'))}</code>",
+                            menus.settings_menu(_interval(cfg)))
+
+            elif data == "interval_menu":
+                await _show(bot, chat_id,
+                            "⏱ <b>Live refresh interval</b>\n"
+                            "Faster = smoother, but Telegram rate limits apply. "
+                            "4-5s is the sweet spot.",
+                            menus.interval_menu(_interval(cfg)))
+
+            elif data.startswith("interval:"):
+                cfg["live_interval_seconds"] = int(data.split(":")[1])
+                save_config(cfg)
+                tasks.log(f"Live interval set to {_interval(cfg)}s")
+                await _show(bot, chat_id,
+                            f"✅ Live refresh set to <b>{_interval(cfg)}s</b>.",
+                            menus.settings_menu(_interval(cfg)))
 
             elif data == "clean_chat":
-                await _fresh_menu(
-                    context.bot, chat_id,
-                    f"🧹 Chat cleaned. <b>BulletRemote v{updater.current_version()}</b> menu 👇")
+                await _fresh_card(
+                    bot, chat_id,
+                    f"🧹 Chat cleaned. <b>BulletRemote "
+                    f"v{updater.current_version()}</b> live card 👇")
                 tasks.log("Old bot messages deleted via Clean Chat button")
 
             elif data == "stop_agent":
-                await q.edit_message_text(
-                    "🛑 <b>Stop the BulletRemote agent?</b>\n\n"
-                    "The bot will go offline and will not respond until you start it again "
-                    "on the PC with START.bat (or by restarting the PC if auto-start is on).",
-                    parse_mode="HTML",
-                    reply_markup=menus.confirm_menu("stop_confirm", "🛑 Yes, stop agent"))
+                await _show(bot, chat_id,
+                            "🛑 <b>Stop the BulletRemote agent?</b>\n\n"
+                            "The bot will go offline and will not respond until "
+                            "you start it again on the PC with START.bat "
+                            "(or by restarting the PC if auto-start is on).",
+                            menus.confirm_menu("stop_confirm",
+                                               "🛑 Yes, stop agent",
+                                               back="settings"))
 
             elif data == "stop_confirm":
                 tasks.log("Agent stopped from Telegram (Settings -> Stop Agent)")
@@ -312,91 +603,179 @@ def register(app, cfg):
 
                 asyncio.create_task(_shutdown())
 
+            # ---------------- Update with progress ----------------
             elif data == "update":
-                await q.edit_message_text("⬆️ Checking GitHub for a new version...")
-                try:
-                    remote = await asyncio.to_thread(updater.check_remote_version)
-                except Exception as e:
-                    tasks.log(f"Update check fail: {e}")
-                    await q.edit_message_text(
-                        f"❌ Update check failed: {e}\n"
-                        "This may be an internet/GitHub problem. The current version keeps running.",
-                        reply_markup=menus.back_menu())
-                    return
-                local = updater.current_version()
-                if not updater.is_newer(remote, local):
-                    await q.edit_message_text(
-                        f"✅ You are already on the latest version: <b>v{local}</b>",
-                        parse_mode="HTML", reply_markup=menus.back_menu())
-                else:
-                    await q.edit_message_text(
-                        f"⬆️ New version available: <b>v{local} → v{remote}</b>\n\n"
-                        "Updating downloads the new code from GitHub and restarts the agent. "
-                        "config.json and logs stay untouched, and a backup of the old code is kept.",
-                        parse_mode="HTML",
-                        reply_markup=menus.confirm_menu("update_confirm", "⬆️ Yes, update"))
+                await _update_check(bot, chat, chat_id)
 
             elif data == "update_confirm":
-                await q.edit_message_text(
-                    "⬇️ Updating... downloading code from GitHub, please wait.")
-                try:
-                    result = await asyncio.to_thread(updater.perform_update)
-                except Exception as e:
-                    tasks.log(f"Update failed, current version keeps running: {e}")
-                    message_store.track_message(await chat.send_message(
-                        f"❌ Update failed: {e}\n"
-                        "No worries — the current version is still running; the agent did not stop.",
-                        reply_markup=menus.back_menu()))
-                    return
-                tasks.log(f"Update done: v{result['old_version']} -> "
-                          f"v{result['new_version']} (backup: {result['backup']})")
-                updater.write_update_notice(chat_id, result["old_version"],
-                                            result["new_version"])
-                note = ""
-                if result["requirements_changed"] and not result["pip_ok"]:
-                    note = ("\n⚠️ Installing new requirements ran into a problem. "
-                            "If the agent does not run, execute pip install -r requirements.txt on the PC.")
-                message_store.track_message(await chat.send_message(
-                    f"✅ Update complete: <b>v{result['old_version']} → "
-                    f"v{result['new_version']}</b>{note}\n"
-                    "The agent is restarting now; old messages will be cleaned and a fresh menu will appear...",
-                    parse_mode="HTML"))
+                await _update_run(bot, chat, chat_id, context)
 
-                async def _restart():
-                    await asyncio.sleep(1)
-                    updater.restart_agent()
-
-                asyncio.create_task(_restart())
         except BadRequest:
             pass
         except Exception as e:
             tasks.log(f"Handler error ({data}): {e}")
             try:
                 message_store.track_message(await chat.send_message(
-                    f"❌ Something went wrong: {e}", reply_markup=menus.back_menu()))
+                    f"❌ Something went wrong: {e}"))
             except TelegramError:
                 pass
+
+    async def _do_power(bot, chat_id, action):
+        cmds = {
+            "lock": ["rundll32.exe", "user32.dll,LockWorkStation"],
+            "sleep": ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"],
+            "restart": ["shutdown", "/r", "/t", "5"],
+            "shutdown": ["shutdown", "/s", "/t", "5"],
+        }
+        tasks.log(f"Power action: {action}")
+        notes = {
+            "lock": "🔒 PC locked. Live screen will pause until you unlock it.",
+            "sleep": "😴 PC is going to sleep. BulletRemote will be offline "
+                     "until the PC wakes.",
+            "restart": "🔄 PC restarting in 5 seconds. BulletRemote will "
+                       "message you when it is back online.",
+            "shutdown": "⏻ PC shutting down in 5 seconds. Goodbye!",
+        }
+        await _show(bot, chat_id, notes[action], menus.main_card())
+        await asyncio.sleep(1)
+        try:
+            subprocess.Popen(cmds[action], shell=False)
+        except Exception as e:
+            tasks.log(f"Power action failed ({action}): {e}")
+
+    async def _update_check(bot, chat, chat_id):
+        msg = message_store.track_message(await chat.send_message(
+            "⬆️ <b>Update</b>\n🔍 Step 1/4: Checking GitHub for a new version...",
+            parse_mode="HTML"))
+        try:
+            remote = await asyncio.to_thread(updater.check_remote_version)
+        except Exception as e:
+            tasks.log(f"Update check fail: {e}")
+            await bot.edit_message_text(
+                f"❌ Update check failed: {_esc(e)}\n"
+                "This may be an internet/GitHub problem. "
+                "The current version keeps running.",
+                chat_id=chat_id, message_id=msg.message_id)
+            return
+        local = updater.current_version()
+        if not updater.is_newer(remote, local):
+            await bot.edit_message_text(
+                f"✅ You are already on the latest version: <b>v{local}</b>",
+                chat_id=chat_id, message_id=msg.message_id, parse_mode="HTML")
+        else:
+            await bot.edit_message_text(
+                f"⬆️ New version available: <b>v{local} → v{remote}</b>\n\n"
+                "Updating downloads the new code from GitHub and restarts "
+                "the agent. config.json and logs stay untouched, and a "
+                "backup of the old code is kept.",
+                chat_id=chat_id, message_id=msg.message_id, parse_mode="HTML",
+                reply_markup=menus.confirm_menu("update_confirm",
+                                                "⬆️ Yes, update"))
+
+    async def _update_run(bot, chat, chat_id, context):
+        msg = message_store.track_message(await chat.send_message(
+            "⬆️ <b>Updating BulletRemote</b>\n"
+            "✅ Step 1/4: Checked\n"
+            "⬇️ Step 2/4: Downloading from GitHub...\n"
+            f"{_progress_bar(0)} 0%", parse_mode="HTML"))
+        loop = asyncio.get_running_loop()
+        last_edit = [0.0]
+
+        async def _edit_progress(text):
+            now = time.monotonic()
+            if now - last_edit[0] < 2.0:
+                return  # throttle: edit at most every 2 seconds
+            last_edit[0] = now
+            try:
+                await bot.edit_message_text(
+                    text, chat_id=chat_id, message_id=msg.message_id,
+                    parse_mode="HTML")
+            except TelegramError:
+                pass
+
+        def progress_cb(stage, pct, detail):
+            if stage == "downloading":
+                pct_text = f"{pct}%" if pct is not None else "..."
+                text = ("⬆️ <b>Updating BulletRemote</b>\n"
+                        "✅ Step 1/4: Checked\n"
+                        f"⬇️ Step 2/4: Downloading... {_esc(detail)}\n"
+                        f"{_progress_bar(pct)} {pct_text}")
+            else:
+                text = ("⬆️ <b>Updating BulletRemote</b>\n"
+                        "✅ Step 1/4: Checked\n"
+                        "✅ Step 2/4: Downloaded\n"
+                        f"🛠 Step 3/4: Installing... {_esc(detail)}\n"
+                        f"{_progress_bar(None)}")
+            loop.call_soon_threadsafe(
+                lambda: asyncio.create_task(_edit_progress(text)))
+
+        try:
+            result = await asyncio.to_thread(updater.perform_update, progress_cb)
+        except Exception as e:
+            tasks.log(f"Update failed, current version keeps running: {e}")
+            await bot.edit_message_text(
+                f"❌ Update failed: {_esc(e)}\n"
+                "No worries — the current version is still running; "
+                "the agent did not stop.",
+                chat_id=chat_id, message_id=msg.message_id)
+            return
+        tasks.log(f"Update done: v{result['old_version']} -> "
+                  f"v{result['new_version']} (backup: {result['backup']})")
+        updater.write_update_notice(chat_id, result["old_version"],
+                                    result["new_version"])
+        note = ""
+        if result["requirements_changed"] and not result["pip_ok"]:
+            note = ("\n⚠️ Installing new packages ran into a problem. "
+                    "If the agent does not run, execute "
+                    "pip install -r requirements.txt on the PC.")
+        await bot.edit_message_text(
+            "⬆️ <b>Updating BulletRemote</b>\n"
+            "✅ Step 1/4: Checked\n✅ Step 2/4: Downloaded\n"
+            "✅ Step 3/4: Installed\n"
+            f"🔄 Step 4/4: Restarting... v{result['old_version']} → "
+            f"<b>v{result['new_version']}</b>{note}\n"
+            "Old messages will be cleaned and a fresh live card will appear...",
+            chat_id=chat_id, message_id=msg.message_id, parse_mode="HTML")
+
+        async def _restart():
+            await asyncio.sleep(1)
+            updater.restart_agent()
+
+        asyncio.create_task(_restart())
 
     async def on_text(update, context):
         if not await _guard(cfg, update):
             return
-        if context.user_data.pop("awaiting_url", False):
-            url = (update.message.text or "").strip()
-            if not url.startswith(("http://", "https://")):
-                url = "https://" + url
-            webbrowser.open(url)
+        chat_id = update.effective_chat.id
+        mode = context.user_data.pop("awaiting", None)
+        text = (update.message.text or "").strip()
+        if mode == "url" and text:
+            url = text if text.startswith(("http://", "https://")) \
+                else "https://" + text
+            await asyncio.to_thread(webbrowser.open, url)
             tasks.log(f"Browser open: {url}")
-            message_store.track_message(await update.message.reply_text(
-                f"🌐 Opened: {url}", reply_markup=menus.back_menu()))
+            await _show(context.bot, chat_id,
+                        f"🌐 Opening <b>{_esc(url)}</b>... watch the screen 👆",
+                        menus.main_card())
+            _post_action_refresh(context.bot, chat_id, delay=3)
+        elif mode == "type" and text:
+            try:
+                method = await asyncio.to_thread(input_control.type_text, text)
+                tasks.log(f"Typed text ({method}, {len(text)} chars)")
+                await _show(context.bot, chat_id,
+                            "⌨️ Typed into the focused window 👆",
+                            menus.main_card())
+            except Exception as e:
+                await _show(context.bot, chat_id,
+                            f"❌ Typing failed: {_esc(e)}", menus.main_card())
+            _post_action_refresh(context.bot, chat_id, delay=1)
         else:
-            message_store.track_message(await update.message.reply_text(
-                "Pick an option from the menu 👇",
-                reply_markup=menus.main_menu(update.effective_chat.id in _live)))
+            if chat_id not in _cards:
+                await send_live_card(context.bot, chat_id)
+            else:
+                await _show(context.bot, chat_id, _main_caption(cfg),
+                            menus.main_card())
 
     app.add_handler(CommandHandler(["start", "menu"], start))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
-
-
-def _esc(text):
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
