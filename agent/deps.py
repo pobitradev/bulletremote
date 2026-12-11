@@ -24,6 +24,8 @@ import threading
 
 # import name -> pip requirement
 PACKAGES = [
+    ("win32ui", "pywin32>=306"),
+    ("comtypes", "comtypes>=1.2.0"),
     ("pywinauto", "pywinauto>=0.6.8"),
     ("pyautogui", "pyautogui>=0.9.54"),
     ("psutil", "psutil>=5.9"),
@@ -47,7 +49,50 @@ def ensure_vendor_path():
     return VENDOR_DIR
 
 
-ensure_vendor_path()
+_DLL_DIRS_ADDED = set()
+
+
+def ensure_dll_paths():
+    """Register vendor DLL folders with Windows (v2.8).
+
+    pywin32 ships DLLs in vendor/pywin32_system32 (pythoncom*.dll,
+    pywintypes*.dll). pip --target does not run pywin32's postinstall,
+    so those DLLs are not on the search path and importing win32ui
+    fails with "DLL load failed ... module could not be found".
+    os.add_dll_directory() + PATH prepend fixes the search.
+    """
+    ensure_vendor_path()
+    candidates = [VENDOR_DIR,
+                  os.path.join(VENDOR_DIR, "pywin32_system32"),
+                  os.path.join(VENDOR_DIR, "win32"),
+                  os.path.join(VENDOR_DIR, "win32", "lib")]
+    # Any other vendor subdir (depth <=2) containing .dll files.
+    try:
+        for root, dirs, files in os.walk(VENDOR_DIR):
+            depth = root[len(VENDOR_DIR):].count(os.sep)
+            if depth >= 2:
+                dirs[:] = []
+            if any(f.lower().endswith(".dll") for f in files):
+                candidates.append(root)
+    except Exception:
+        pass
+    path_parts = os.environ.get("PATH", "").split(os.pathsep)
+    for d in candidates:
+        if not os.path.isdir(d) or d in _DLL_DIRS_ADDED:
+            continue
+        _DLL_DIRS_ADDED.add(d)
+        if hasattr(os, "add_dll_directory"):
+            try:
+                os.add_dll_directory(d)
+            except Exception:
+                pass
+        if d not in path_parts:
+            path_parts.insert(0, d)
+    os.environ["PATH"] = os.pathsep.join(path_parts)
+    return sorted(_DLL_DIRS_ADDED)
+
+
+ensure_dll_paths()
 
 _INSTALL_LOCK = threading.Lock()
 _PIP_TIMEOUT = 600
@@ -58,7 +103,7 @@ LAST_IMPORT_ERROR = {}
 
 def is_available(import_name):
     """True only if the package really imports."""
-    ensure_vendor_path()
+    ensure_dll_paths()
     try:
         importlib.invalidate_caches()
         if importlib.util.find_spec(import_name) is None:
@@ -118,6 +163,10 @@ def plain_reason(error_text):
                 "The --user fallback was also tried.")
     if "microsoft visual c++" in low or "failed building wheel" in low:
         return "The package failed to build on this PC."
+    if "dll load failed" in low:
+        return ("A Windows DLL file could not be loaded (pywin32). "
+                "The DLL folders are registered automatically; "
+                "retrying the install usually fixes it.")
     if "importerror" in low or "modulenotfounderror" in low:
         return "Installed, but Python still cannot import it."
     # Fallback: last meaningful line of pip's own words.
@@ -164,6 +213,18 @@ def _notify(progress_cb, message):
             pass
 
 
+def _run_pywin32_postinstall():
+    """Best effort: run pywin32_postinstall.py -install if present."""
+    ensure_dll_paths()
+    for cand in (os.path.join(VENDOR_DIR, "Scripts",
+                              "pywin32_postinstall.py"),
+                 os.path.join(VENDOR_DIR, "pywin32_postinstall.py")):
+        if os.path.isfile(cand):
+            _run([sys.executable, cand, "-install"], timeout=180)
+            break
+    ensure_dll_paths()
+
+
 def _install_one(import_name, req, progress_cb=None):
     """Install one package. Returns (ok, reason, error_tail)."""
     ok, pip_err = _ensure_pip(progress_cb)
@@ -187,6 +248,9 @@ def _install_one(import_name, req, progress_cb=None):
                     f"{import_name}: trying again ({label})...")
         code, out = _run(cmd)
         last_out = out
+        if import_name in ("pywinauto", "win32ui"):
+            _run_pywin32_postinstall()
+        ensure_dll_paths()
         importlib.invalidate_caches()
         if code == 0 and is_available(import_name):
             return True, "", ""
