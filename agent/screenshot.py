@@ -7,7 +7,7 @@ has not visibly changed (saves rate-limit budget).
 import hashlib
 import io
 
-from PIL import Image, ImageDraw, ImageGrab
+from PIL import Image, ImageDraw, ImageFont, ImageGrab
 
 
 def _grab_rgb():
@@ -100,3 +100,49 @@ def capture_jpeg_bytes(max_width=1280, quality=70):
     """Return raw JPEG bytes of the current screen."""
     data, _ = capture_frame(max_width, quality)
     return data
+
+
+def _badge_font(size):
+    for name in ("arialbd.ttf", "DejaVuSans-Bold.ttf", "arial.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except Exception:
+            continue
+    try:
+        return ImageFont.load_default(size=size)
+    except Exception:
+        return ImageFont.load_default()
+
+
+def capture_scan_frame(markers, max_width=1600, quality=85):
+    """Full-screen JPEG with numbered Smart Scan badges drawn on it.
+
+    markers: [(number, center_x, center_y, is_field), ...] in real
+    screen coordinates. Yellow badge = tap target, blue = text field.
+    Smart Scan always uses the full view (zoom would misplace badges).
+    """
+    img = _grab_rgb()
+    scale = 1.0
+    if img.width > max_width:
+        scale = max_width / img.width
+        img = img.resize((max_width, int(img.height * scale)),
+                         Image.LANCZOS)
+    d = ImageDraw.Draw(img)
+    r = max(15, int(19 * scale) + 6)
+    font = _badge_font(int(r * 1.15))
+    for number, cx, cy, is_field in markers:
+        x, y = int(cx * scale), int(cy * scale)
+        x = max(r, min(img.width - r, x))
+        y = max(r, min(img.height - r, y))
+        fill = (30, 120, 255) if is_field else (255, 210, 0)
+        d.ellipse([x - r, y - r, x + r, y + r], fill=fill,
+                  outline=(220, 0, 0), width=3)
+        text = str(number)
+        bbox = d.textbbox((0, 0), text, font=font)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        d.text((x - tw / 2 - bbox[0], y - th / 2 - bbox[1]), text,
+               fill=(255, 255, 255) if is_field else (0, 0, 0),
+               font=font)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=int(quality), optimize=True)
+    return buf.getvalue()

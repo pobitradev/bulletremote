@@ -14,9 +14,10 @@ def _back():
 
 
 def main_card():
-    """Main live-card keyboard - max 12 buttons, big Enter on top."""
+    """Main live-card keyboard - max 12 buttons, big Enter + Smart Scan."""
     return InlineKeyboardMarkup([
         [B("✅ Enter / OK", callback_data="enter_ok")],
+        [B("🎯 Smart Scan — tap by number", callback_data="smart_scan")],
         [B("📱 This App", callback_data="this_app"),
          B("🚀 Apps", callback_data="apps"),
          B("🌐 Browser", callback_data="browser")],
@@ -25,20 +26,20 @@ def main_card():
          B("🖱️ Mouse", callback_data="mouse")],
         [B("🪟 Windows", callback_data="windows"),
          B("🔍 Zoom", callback_data="zoom_menu"),
-         B("🐍 Scripts", callback_data="scripts")],
-        [B("🧭 Navigate", callback_data="navigate"),
-         B("➕ More", callback_data="more")],
+         B("🧭 Navigate", callback_data="navigate")],
+        [B("➕ More", callback_data="more")],
     ])
 
 
 def more_menu():
     return InlineKeyboardMarkup([
-        [B("🖥️ System", callback_data="system"),
-         B("🔌 Power", callback_data="power")],
-        [B("🔧 Settings", callback_data="settings"),
-         B("⬆️ Update", callback_data="update")],
-        [B("⏹️ Stop Live", callback_data="stop_live"),
+        [B("🐍 Scripts", callback_data="scripts"),
+         B("🖥️ System", callback_data="system")],
+        [B("🔌 Power", callback_data="power"),
+         B("🔧 Settings", callback_data="settings")],
+        [B("⬆️ Update", callback_data="update"),
          B("🔄 Refresh", callback_data="refresh")],
+        [B("⏹️ Stop Live", callback_data="stop_live")],
         _back(),
     ])
 
@@ -103,8 +104,9 @@ def browser_app_menu():
         [B("➖ Page Zoom -", callback_data="ctx:b_zoomout"),
          B("➕ Page Zoom +", callback_data="ctx:b_zoomin"),
          B("⭐ Bookmarks Bar", callback_data="ctx:b_bookmarks")],
-        [B("👆 Click by Name", callback_data="click_name"),
-         B("⌨️ Type Text", callback_data="type_text")],
+        [B("🎯 Smart Scan", callback_data="smart_scan"),
+         B("👆 Click by Name", callback_data="click_name")],
+        [B("⌨️ Type Text", callback_data="type_text")],
         _back(),
     ])
 
@@ -124,8 +126,9 @@ def explorer_app_menu():
         [B("📋 Copy", callback_data="ctx:e_copy"),
          B("📌 Paste", callback_data="ctx:e_paste"),
          B("👆 Click by Name", callback_data="click_name")],
-        [B("🎮 D-Pad", callback_data="keys"),
-         B("⌨️ Type Text", callback_data="type_text")],
+        [B("🎯 Smart Scan", callback_data="smart_scan"),
+         B("🎮 D-Pad", callback_data="keys")],
+        [B("⌨️ Type Text", callback_data="type_text")],
         _back(),
     ])
 
@@ -136,9 +139,10 @@ def generic_app_menu():
         [B("➖ Minimize", callback_data="win_min"),
          B("🗖 Maximize", callback_data="win_max"),
          B("✖️ Close", callback_data="win_close_ask")],
-        [B("👆 Click by Name", callback_data="click_name"),
-         B("⌨️ Type Text", callback_data="type_text")],
-        [B("🎮 D-Pad", callback_data="keys"),
+        [B("🎯 Smart Scan", callback_data="smart_scan"),
+         B("👆 Click by Name", callback_data="click_name")],
+        [B("⌨️ Type Text", callback_data="type_text"),
+         B("🎮 D-Pad", callback_data="keys"),
          B("🖱️ Mouse", callback_data="mouse")],
         _back(),
     ])
@@ -403,5 +407,43 @@ def navigate_menu():
         [B("⬅️ Explorer Back", callback_data="nav:exp_back"),
          B("⬆️ Up Folder", callback_data="nav:exp_up"),
          B("📍 Explorer Address", callback_data="nav:exp_address")],
+        _back(),
+    ])
+
+
+# --- v2.4: Smart Scan touch navigation ---
+
+def scan_menu(items, page=0, pages=1):
+    """Numbered tap buttons matching the badges on the screenshot.
+
+    items: [(global_index, local_number, name, is_field), ...]
+    """
+    rows, row = [], []
+    for idx, number, name, is_field in items:
+        label = name if len(name) <= 22 else name[:21] + "…"
+        icon = "⌨️ " if is_field else ""
+        row.append(B(f"{number} · {icon}{label}",
+                     callback_data=f"scan_tap:{idx}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    nav = []
+    if page > 0:
+        nav.append(B("⬅️ Prev", callback_data=f"scan_page:{page - 1}"))
+    nav.append(B("🔄 Re-scan", callback_data="smart_scan"))
+    if page < pages - 1:
+        nav.append(B("More ➡️", callback_data=f"scan_page:{page + 1}"))
+    rows.append(nav)
+    rows.append([B("✖️ Exit Smart Scan", callback_data="scan_exit")])
+    return InlineKeyboardMarkup(rows)
+
+
+def scan_fail_menu():
+    return InlineKeyboardMarkup([
+        [B("🔄 Try Smart Scan again", callback_data="smart_scan")],
+        [B("👆 Click by Name", callback_data="click_name"),
+         B("🎮 D-Pad", callback_data="keys")],
         _back(),
     ])

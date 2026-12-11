@@ -1,8 +1,10 @@
-# BulletRemote v2.3 — Telegram দিয়ে PC Control
+# BulletRemote v2.4 — Telegram দিয়ে PC Control
 - **🔍 Zoom view (v2.3)** — Full/Top/Bottom/Left/Right/Center/Window-only, phone-এ screen বড় দেখা যাবে, setting মনে থাকবে
 - **📱 This App (v2.3)** — front app অনুযায়ী menu: Browser (address/tab/back/reload/find/page zoom), Explorer (folder/new/rename/delete/copy-paste), অন্য app-এ window control + click by name
 - **✅ বড় Enter/OK (v2.3)** — main card-এই, আর Type Text/search-এর পর Search/Enter এক tap-এ; Send text + Enter option-ও আছে
 - **Reliability (v2.3)** — প্রতিটা action-এর result caption-এ, error হলে plain English + Retry button; main card মাত্র 12 button
+
+- **🎯 Smart Scan (v2.4)** — phone-এর মতো touch navigation: button চাপলেই পুরো page scan হয়ে clickable জায়গাগুলোতে নম্বর বসবে (🟡 button/link, 🔵 text field), নিচে সেই নম্বরের button — নম্বর চাপলেই ওই জায়গায় click, তারপর নিজে থেকে আবার scan। Field-এ tap করলে Type Text আসবে বড় Enter-সহ। একবারে 24টা, বেশি হলে More button
 
 ## যা যা পারবে
 - **🪟 Windows menu (v2.2)** — খোলা window-র list, নাম চাপলেই সামনে আসবে; front window-র জন্য Minimize / Maximize / Close button (কোণার button-এর মতোই), Show Desktop, Task View; live card-এ front window-র নামও দেখা যাবে

@@ -62,8 +62,8 @@ def install_missing(progress_cb=None):
 
 def reload_feature_modules():
     """Reload modules that cache optional-dependency availability."""
-    from . import input_control, ui_click
-    for mod in (ui_click, input_control):
+    from . import input_control, smart_scan, ui_click
+    for mod in (ui_click, smart_scan, input_control):
         try:
             importlib.reload(mod)
         except Exception:

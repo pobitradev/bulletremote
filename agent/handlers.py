@@ -21,8 +21,8 @@ from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
 from . import (apps_detect, deps, input_control, menus, message_store,
-               ui_click, runtime_state, screenshot, system_info, tasks,
-               updater, window_control)
+               smart_scan, ui_click, runtime_state, screenshot,
+               system_info, tasks, updater, window_control)
 from .config import save_config
 
 # Live card state per chat:
@@ -95,6 +95,8 @@ async def _edit_card_photo(bot, chat_id, force=False):
     state = _cards.get(chat_id)
     if not state:
         return False
+    if state.get("scan"):
+        return False  # Smart Scan owns the photo (numbered markers)
     data, digest = await _capture(_cfg)
     if state.get("main_view"):
         new_caption = _main_caption(_cfg)
@@ -308,6 +310,96 @@ def register(app, cfg):
             f"🖥 <b>BulletRemote v{updater.current_version()}</b> ready!\n"
             "Live screen on top, control buttons below 👇")
 
+    async def _show_scan(bot, chat_id, context, page=0, rescan=True,
+                         note=None):
+        """Smart Scan: numbered markers on screen + matching buttons."""
+        state = _cards.get(chat_id)
+        if not smart_scan.HAS_PYWINAUTO:
+            await _show(bot, chat_id,
+                        "🎯 <b>Smart Scan</b>\nInstalling its package "
+                        "automatically, one moment...", menus.main_card())
+            await ensure_deps(bot, chat_id)
+        if rescan:
+            elements, title, err = await asyncio.to_thread(smart_scan.scan)
+        else:
+            elements, title, err = (smart_scan.cached(),
+                                    smart_scan.window_title(), None)
+            if not elements:
+                err = "That scan is old. Tap Smart Scan again."
+        if err:
+            if state:
+                state["scan"] = False
+            await _show(bot, chat_id,
+                        f"🎯 <b>Smart Scan</b>\n{_esc(err)}",
+                        menus.scan_fail_menu())
+            _post_action_refresh(bot, chat_id, delay=1)
+            return
+        pages = smart_scan.page_count()
+        page = max(0, min(page, pages - 1))
+        context.user_data["scan_page"] = page
+        items = smart_scan.page_items(page)
+        markers = [(num, it["center"][0], it["center"][1], it["is_field"])
+                   for _idx, num, it in items]
+        try:
+            data = await asyncio.to_thread(
+                screenshot.capture_scan_frame, markers)
+        except Exception as e:
+            if state:
+                state["scan"] = False
+            await _show(bot, chat_id,
+                        "🎯 <b>Smart Scan</b>\nScreenshot failed "
+                        f"({_esc(e)}). Is the PC locked?",
+                        menus.scan_fail_menu())
+            return
+        caption = (f"🎯 <b>Smart Scan</b> — tap a number below, it gets "
+                   f"tapped on the PC 👆\n"
+                   f"🪟 {_esc(title or 'Front window')} · "
+                   f"Page {page + 1}/{pages} · "
+                   f"{len(elements)} tappable spots\n"
+                   "🟡 button/link · 🔵 text field (tap, then type)")
+        if note:
+            caption = note + "\n" + caption
+        markup = menus.scan_menu(
+            [(idx, num, it["name"], it["is_field"])
+             for idx, num, it in items], page, pages)
+        if not state:
+            await send_live_card(bot, chat_id)
+            state = _cards.get(chat_id)
+        state["scan"] = True
+        state["caption"] = caption[:1024]
+        state["markup"] = markup
+        state["main_view"] = False
+        state["hash"] = None
+        try:
+            await bot.edit_message_media(
+                chat_id=chat_id, message_id=state["message_id"],
+                media=InputMediaPhoto(media=io.BytesIO(data),
+                                      caption=state["caption"],
+                                      parse_mode="HTML"),
+                reply_markup=markup)
+        except BadRequest as e:
+            if "not modified" in str(e).lower():
+                pass
+            else:  # card deleted / text card -> fresh photo card
+                _stop_card(chat_id)
+                msg = await bot.send_photo(
+                    chat_id, photo=io.BytesIO(data),
+                    caption=state["caption"], parse_mode="HTML",
+                    reply_markup=markup)
+                message_store.track_message(msg)
+                _cards[chat_id] = {"message_id": msg.message_id,
+                                   "task": None, "hash": None,
+                                   "caption": caption[:1024],
+                                   "markup": markup, "live": True,
+                                   "main_view": False, "scan": True}
+                _ensure_loop(bot, chat_id)
+        except RetryAfter as e:
+            await asyncio.sleep(e.retry_after + 1)
+        except TelegramError:
+            pass
+        tasks.log(f"Smart Scan: {len(elements)} elements, "
+                  f"page {page + 1}/{pages}, window: {title}")
+
     async def on_callback(update, context):
         if not await _guard(cfg, update):
             await update.callback_query.answer("Access denied.", show_alert=True)
@@ -332,6 +424,13 @@ def register(app, cfg):
                                "caption": _main_caption(cfg),
                                "markup": menus.main_card(), "live": True}
             _ensure_loop(bot, chat_id)
+
+        # Leaving Smart Scan for any other menu resumes the live photo.
+        if not data.startswith("scan") and data != "smart_scan":
+            state = _cards.get(chat_id)
+            if state and state.get("scan"):
+                state["scan"] = False
+                _post_action_refresh(bot, chat_id, delay=1)
 
         try:
             if data == "menu":
@@ -370,6 +469,49 @@ def register(app, cfg):
                             "✅ <b>Enter pressed</b> — watch the screen 👆",
                             menus.main_card())
                 _post_action_refresh(bot, chat_id, delay=1)
+
+            # ---------------- v2.4: Smart Scan ----------------
+            elif data == "smart_scan":
+                await _show_scan(bot, chat_id, context, page=0)
+
+            elif data.startswith("scan_page:"):
+                await _show_scan(bot, chat_id, context,
+                                 page=int(data.split(":")[1]),
+                                 rescan=False)
+
+            elif data.startswith("scan_tap:"):
+                idx = int(data.split(":")[1])
+                item = await asyncio.to_thread(
+                    smart_scan.click_cached, idx)
+                tasks.log(f"Smart Scan tap: {item['name']} "
+                          f"({item['type']})")
+                if item["is_field"]:
+                    state = _cards.get(chat_id)
+                    if state:
+                        state["scan"] = False
+                    context.user_data["awaiting"] = "type"
+                    await _show(
+                        bot, chat_id,
+                        f"⌨️ <b>{_esc(item['name'])}</b> selected 👆\n"
+                        "Now send your text here in a message — it will "
+                        "be typed into that field. Then tap the big "
+                        "✅ Search / Enter button to submit.",
+                        menus.type_menu())
+                    _post_action_refresh(bot, chat_id, delay=1)
+                else:
+                    await asyncio.sleep(2)  # let the page react
+                    await _show_scan(
+                        bot, chat_id, context, page=0,
+                        note=f"👆 Tapped <b>{_esc(item['name'])}</b> — "
+                             "fresh scan 👇")
+
+            elif data == "scan_exit":
+                state = _cards.get(chat_id)
+                if state:
+                    state["scan"] = False
+                await _show(bot, chat_id, _main_caption(cfg),
+                            menus.main_card())
+                await _edit_card_photo(bot, chat_id, force=True)
 
             elif data == "more":
                 await _show(bot, chat_id, "➕ <b>More</b> — pick an option:",
