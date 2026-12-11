@@ -1,17 +1,22 @@
-"""Desktop icons via folder enumeration + icon grid (v3.8).
+"""Desktop icons via GRID CELLS ONLY (v4.0).
 
-UI Automation alone misses some desktop icons (Pobitra's whole
-third column never got numbers, v3.1-v3.6). So Smart Scan now:
+Fundamental change after repeated duplicate/missing markers
+(v3.1-v3.9): the UIA desktop element list is NOT used for
+marking at all. UIA reports the same icon several times
+(icon + label + wrapper) and misses others, so any merge of
+that list produces duplicates in one column and gaps in
+another. Instead:
 
-1. Enumerates the Desktop folders (user, Public, OneDrive) - every
-   file / folder / shortcut Explorer can show is in that list.
-2. Calibrates the icon grid (origin + spacing) from the desktop
-   icons UIA *did* detect, matching them to folder items by name.
-3. Explorer arranges icons column-major (top to bottom, then the
-   next column), so folder items UIA missed fill the remaining
-   grid cells in that order - the missing column gets numbers.
-4. System icons that are not folder items (Recycle Bin, This PC)
-   are kept from UIA at their detected positions.
+1. COUNT the icons: Desktop-folder items (registry / user /
+   Public / OneDrive) + system icons present (Recycle Bin /
+   This PC, detected by name in UIA; estimated as 2 when UIA
+   names none and the folder count alone would be short).
+2. CALIBRATE the grid (origin + spacing) from UIA-detected
+   icon centres - geometry only, never the element list.
+3. MARK exactly one number per grid cell, column-major
+   (top to bottom, then next column - Explorer's order).
+   One marker per cell by construction: duplicates are
+   impossible, and no column can be skipped.
 
 Tap = double-click at the cell centre (smart_scan.click_cached).
 Pure filesystem + geometry: no other-process access of any kind.
@@ -150,125 +155,108 @@ def _spacing(centres, fallback):
     return statistics.median(diffs) if diffs else fallback
 
 
-def build_desktop_items(uia_items, screen_w, screen_h):
-    """Complete desktop item list for Smart Scan.
+_SYSTEM_ORDER = ("recycle bin", "this pc", "my computer",
+                 "network", "control panel", "user's files")
+_SYSTEM_LABELS = {"recycle bin": "Recycle Bin", "this pc": "This PC",
+                  "my computer": "This PC", "network": "Network",
+                  "control panel": "Control Panel",
+                  "user's files": "User's Files"}
 
-    uia_items: desktop items UIA detected (dicts with name/center/
-    rect). Returns scan-item dicts for EVERY desktop icon, or
-    uia_items unchanged when folder enumeration finds nothing
-    (non-Windows / no Desktop folder - UIA remains the fallback).
+
+def _system_icon_names(uia_items):
+    """System icons present, by NAME only (positions ignored)."""
+    found = set()
+    for it in uia_items:
+        name = (it.get("name_raw") or it.get("name") or "") \
+            .strip().lower()
+        if name in _SYSTEM_ICONS:
+            found.add(name)
+    return [_SYSTEM_LABELS[n] for n in _SYSTEM_ORDER if n in found]
+
+
+def _calibrate(uia_items, screen_w, screen_h):
+    """Grid origin/spacing/cell size from UIA icon centres.
+
+    Geometry only: the element list itself is never marked.
+    Falls back to standard Windows icon metrics when UIA
+    detected nothing usable.
+    """
+    anchors = [it for it in uia_items
+               if it.get("center")
+               and 0 <= it["center"][0] < screen_w
+               and 0 <= it["center"][1] < screen_h
+               and (it.get("name_raw") or it.get("name") or "")
+               .strip()]
+    if not anchors:
+        return 52, 52, 104, 104, 84, 96
+    cols = _clusters([it["center"][0] for it in anchors])
+    rows = _clusters([it["center"][1] for it in anchors])
+    origin_x, origin_y = cols[0], rows[0]
+    spacing_x = _spacing(cols, 0)
+    spacing_y = _spacing(rows, 0)
+    # One detected column/row gives no spacing on that axis:
+    # borrow the other axis, else standard metrics.
+    if not spacing_x:
+        spacing_x = spacing_y or 104
+    if not spacing_y:
+        spacing_y = spacing_x or 104
+    widths = [it["rect"][2] - it["rect"][0] for it in anchors
+              if it.get("rect")]
+    heights = [it["rect"][3] - it["rect"][1] for it in anchors
+               if it.get("rect")]
+    cell_w = max(56, min(110, int(spacing_x) - 8,
+                         statistics.median(widths) if widths else 84))
+    cell_h = max(56, min(120, int(spacing_y) - 8,
+                         statistics.median(heights) if heights else 96))
+    return origin_x, origin_y, spacing_x, spacing_y, cell_w, cell_h
+
+
+def build_desktop_items(uia_items, screen_w, screen_h):
+    """One scan item per desktop grid cell, column-major (v4.0).
+
+    Count = folder items + system icons present (estimated 2 -
+    Recycle Bin + This PC - when UIA names none). UIA desktop
+    elements are used ONLY to calibrate grid geometry and to
+    name system icons; they are never marked themselves, so
+    duplicate markers are impossible by construction.
     """
     folder = folder_items()
-    if not folder:
-        return uia_items
-    anchors = [it for it in uia_items
-               if (it.get("name_raw") or it.get("name") or "").strip()
-               and (it.get("name") or "").lower() != "desktop icon"]
-    # --- calibrate grid from detected icons ---
-    if anchors:
-        cols = _clusters([it["center"][0] for it in anchors])
-        rows = _clusters([it["center"][1] for it in anchors])
-        origin_x, origin_y = cols[0], rows[0]
-        spacing_x = _spacing(cols, 104)
-        spacing_y = _spacing(rows, 104)
-        widths = [it["rect"][2] - it["rect"][0] for it in anchors]
-        heights = [it["rect"][3] - it["rect"][1] for it in anchors]
-        cell_w = max(56, min(110, statistics.median(widths)))
-        cell_h = max(56, min(120, statistics.median(heights)))
-    else:
-        origin_x = origin_y = 52
-        spacing_x = spacing_y = 104
-        cell_w, cell_h = 84, 96
-    # Rows that fit above the taskbar (~56px reserved at bottom).
-    fit_rows = int((screen_h - 56 - origin_y) // spacing_y) + 1
-    rows_per_col = max(1, fit_rows)
-    if anchors:
-        # If icons spill into a second column, the first column is
-        # full: its anchor count IS the rows-per-column (taskbar /
-        # scaling make the geometric fit overestimate).
-        col_counts = {}
-        for it in anchors:
-            c = round((it["center"][0] - origin_x) / spacing_x)
-            col_counts[c] = col_counts.get(c, 0) + 1
-        if len(col_counts) >= 2 and max(col_counts.values()) >= 3:
-            # Fullest detected column = rows per column (the first
-            # column may itself be partially detected).
-            rows_per_col = max(col_counts.values())
-
-    def cell_of(center):
-        col = max(0, round((center[0] - origin_x) / spacing_x))
-        row = max(0, round((center[1] - origin_y) / spacing_y))
-        return col, row
-
-    # --- v3.8 ROOT-CAUSE FIX: keep EVERY UIA-detected icon ---
-    # v3.7 built the result from folder items + system icons only
-    # and silently DROPPED UIA icons whose name was not in the
-    # folder list (redirected Desktop / name mismatch) - that is
-    # why whole columns kept losing their numbers. Now UIA icons
-    # are the base (exact positions), and folder items UIA missed
-    # only ADD grid-filled numbers. Nothing detected is dropped.
-    # v3.9 STRICT ONE MARKER PER ICON: UIA often reports the same
-    # desktop icon 2-3 times (icon + label + group wrapper, sometimes
-    # with different names/types). Merge by grid CELL: keep only the
-    # best representative per cell (named, icon-typed, largest rect).
-    def _anchor_rank(it):
-        l, t, r, b = it["rect"]
-        named = bool((it.get("name_raw") or "").strip())
-        icon_typed = it.get("type") in ("ListItem", "DataItem",
-                                        "Custom", "Group", "Pane",
-                                        "Button", "Hyperlink")
-        label_like = it.get("type") in ("Text", "Image")
-        return (named, icon_typed, not label_like, (r - l) * (b - t))
-    best_by_cell = {}
-    for it in uia_items:
-        if not it.get("center"):
-            continue
-        cell = cell_of(it["center"])
-        cur = best_by_cell.get(cell)
-        if cur is None or _anchor_rank(it) > _anchor_rank(cur):
-            best_by_cell[cell] = it
-    result, occupied = [], set(best_by_cell)
-    anchors = [best_by_cell[c] for c in sorted(
-        best_by_cell, key=lambda c: (c[0], c[1]))]
-    for anchor in anchors:
-        result.append(dict(anchor))
-    anchor_names = {}
-    for anchor in anchors:
-        for key in ((anchor.get("name_raw") or "").strip().lower(),
-                    (anchor.get("name") or "").strip().lower()
-                    .rstrip("…")):
-            if key:
-                anchor_names[key] = anchor_names.get(key, 0) + 1
-    unmatched = []
-    for item in folder:
-        key = item["name"].strip().lower()
-        if anchor_names.get(key, 0) > 0:
-            anchor_names[key] -= 1  # already marked at exact spot
-        else:
-            unmatched.append(item)
-    # --- fill remaining cells column-major with missed items ---
-    col = row = 0
+    system = _system_icon_names(uia_items)
+    if not system and folder:
+        # UIA named no system icon; Recycle Bin + This PC are
+        # almost always shown, and the folder count alone would
+        # be short by those two cells.
+        system = ["Recycle Bin", "This PC"]
+    names = system + [it["name"] for it in folder]
+    if not names:
+        return []
+    (origin_x, origin_y, spacing_x, spacing_y,
+     cell_w, cell_h) = _calibrate(uia_items, screen_w, screen_h)
+    # Rows that fit above the taskbar (~56px reserved at bottom);
+    # e.g. 1080p, origin ~52, spacing ~140 -> 7 rows.
+    rows_per_col = int((screen_h - 56 - origin_y) // spacing_y) + 1
+    rows_per_col = max(1, rows_per_col)
+    while (rows_per_col > 1
+           and origin_y + (rows_per_col - 1) * spacing_y
+           > screen_h - 70):
+        rows_per_col -= 1
     max_col = max(0, int((screen_w - origin_x) // spacing_x))
-    for item in unmatched:
-        while (col, row) in occupied:
-            row += 1
-            if row >= rows_per_col:
-                row, col = 0, col + 1
+    result = []
+    for index, name in enumerate(names):
+        col, row = divmod(index, rows_per_col)
         if col > max_col:
             break  # no visible cell left; logged below
-        occupied.add((col, row))
         cx = int(origin_x + col * spacing_x)
         cy = int(origin_y + row * spacing_y)
         rect = (int(cx - cell_w / 2), int(cy - cell_h / 2),
                 int(cx + cell_w / 2), int(cy + cell_h / 2))
-        result.append(_scan_item(item["name"], rect, (cx, cy)))
-        row += 1
-        if row >= rows_per_col:
-            row, col = 0, col + 1
-    tasks.log(f"Desktop scan: {len(folder)} folder items from "
-              f"{len(desktop_dirs())} folder(s), {len(anchors)} UIA "
-              f"anchors kept, {len(unmatched)} filled by grid, "
-              f"{len(result)} icons marked")
+        item = _scan_item(name, rect, (cx, cy))
+        item["cell"] = (col, row)
+        result.append(item)
+    tasks.log(f"Desktop grid scan: {len(folder)} folder items from "
+              f"{len(desktop_dirs())} folder(s) + {len(system)} "
+              f"system = {len(names)} icons, {rows_per_col} "
+              f"rows/col, {len(result)} cells marked")
     return result
 
 

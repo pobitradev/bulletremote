@@ -1,4 +1,5 @@
-# BulletRemote v3.9 — Telegram দিয়ে PC Control
+# BulletRemote v4.0 — Telegram দিয়ে PC Control
+- **🎯 Desktop grid scan (v4.0)** — Desktop-এ শুধু grid-এর ঘর অনুযায়ী নম্বর: এক ঘরে একটাই marker, column ধরে উপর থেকে নিচে, duplicate আসার পথই বন্ধ; badge icon-এর উপরের কোণায়, নাম দেখা যাবে
 - **🗜️ Compact menu (v3.9)** — সব keyboard সর্বোচ্চ ~৫ row, PC screen বড় দেখা যাবে; Mouse Pad শুধু দিক+Click+Double/Right/Drag, step/speed/scroll/zone Mouse Settings-এ; D-Pad-এর media/volume More Keys-এ; Apps/Windows/নামের list page আকারে
 - **🎯 এক icon = এক নম্বর (v3.9)** — duplicate marker বাদ, নম্বর badge সরাসরি icon-এর উপরের কোণায়, নিচের নাম পরিষ্কার দেখা যাবে
 - **🎯 Desktop সব icon (v3.8)** — Desktop folder-এর সব item list করে icon grid অনুযায়ী সাজানো হয়, তাই ডানদিকের column-সহ **প্রতিটা** icon/folder/file/app-এ নম্বর পড়বে; Recycle Bin/This PC-ও থাকবে। নম্বর ছোট **হলুদ badge**-এ কালো bold সংখ্যা, icon-এর পাশে সরু তীরসহ — icon আর নাম ঢাকবে না, স্পষ্ট পড়া যাবে

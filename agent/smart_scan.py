@@ -6,6 +6,10 @@ notifications (e.g. Chrome's "Restore pages?" bubble with its
 cross), other open windows and the taskbar. Elements are merged,
 deduped by rect+name, prioritized foreground + popups first.
 
+v4.0: DESKTOP GRID CELLS ONLY - UIA desktop elements are never
+marked (duplicates/gaps by construction in v3.1-v3.9); count =
+folder items + system icons, one number per grid cell,
+column-major, UIA used only to calibrate grid geometry.
 v3.8: DEEP DESKTOP SCAN - every UIA icon kept, registry Desktop path, folder+grid only adds missed icons. v3.7: DESKTOP VIA FOLDER + GRID - UIA alone missed whole columns,
 so desktop icons come from enumerating the Desktop folders and
 placing every item on the icon grid calibrated from UIA-detected
@@ -399,6 +403,23 @@ def _dedupe_desktop(items):
     return [it for it in items if not it.get("desktop")] + kept
 
 
+
+def _sort_key(it):
+    """Display/numbering order.
+
+    Foreground/popups/other windows: reading order. Desktop:
+    COLUMN-MAJOR by grid cell (down column 1, then column 2...)
+    so marker numbers follow Explorer's icon order. Taskbar
+    (other priority-3 shell) after desktop, reading order.
+    """
+    if it.get("desktop") and it.get("cell"):
+        col, row = it["cell"]
+        return (it["priority"], 0, col, row)
+    group = 1 if it.get("priority") == 3 else 0
+    return (it["priority"], group, it["rect"][1] // 28,
+            it["rect"][0])
+
+
 def scan():
     """Full-screen scan. Returns (elements, summary, error).
 
@@ -457,10 +478,10 @@ def scan():
                 if found:
                     scanned += 1
                     items.extend(found)
-        # v3.7: complete desktop from folder + grid. UIA desktop
-        # items are only calibration anchors / system icons; every
-        # Desktop-folder item gets a number, missed columns filled
-        # column-major (agent/desktop_grid.py).
+        # v4.0: desktop = GRID CELLS ONLY. UIA desktop items are
+        # discarded for marking; they only calibrated the grid
+        # inside desktop_grid. One number per cell, column-major,
+        # duplicates impossible (agent/desktop_grid.py).
         try:
             desk_items = desktop_grid.build_desktop_items(
                 [it for it in items if it.get("desktop")],
@@ -480,15 +501,13 @@ def scan():
         items = _dedupe_desktop(items)
         items = _thin(items)
         # Foreground + popups first; reading order inside each group.
-        items.sort(key=lambda it: (it["priority"],
-                                   it["rect"][1] // 28, it["rect"][0]))
+        items.sort(key=_sort_key)
         # Cap applies to dense windows only - desktop items are
         # all kept, never sliced off the end (v3.3).
         non_desk = [it for it in items if not it.get("desktop")]
         desk = [it for it in items if it.get("desktop")]
         _cache = non_desk[:_MAX_NON_DESKTOP] + desk
-        _cache.sort(key=lambda it: (it["priority"],
-                                    it["rect"][1] // 28, it["rect"][0]))
+        _cache.sort(key=_sort_key)
         _window_title = (f"Full screen · {scanned} window"
                          f"{'s' if scanned != 1 else ''}"
                          + (f" · front: {fg_title}" if fg_title else ""))
