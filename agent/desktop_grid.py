@@ -238,7 +238,7 @@ def build_desktop_items(uia_items, screen_w, screen_h):
     # UIA centres. UIA exposes icon, label and wrapper rectangles; using
     # their raw count/median spacing used to split one row into several
     # bands and shift every subsequent column. The grid is column-major.
-    y_centres = _clusters([it["center"][1] for it in anchors], tol=34)
+    y_centres = _clusters([it["center"][1] for it in uia_items if it.get("center")], tol=34)
     rows_per_col = len(y_centres)
     if rows_per_col < 2:
         rows_per_col = max(1, int((screen_h - 56 - origin_y)

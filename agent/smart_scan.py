@@ -47,7 +47,7 @@ deps.py auto-installs comtypes if missing.
 import re
 import time
 
-from . import desktop_grid, input_control, uia, window_control
+from . import desktop_grid, input_control, tasks, uia, window_control
 
 HAS_UIA = uia.HAS_UIA
 
@@ -81,6 +81,8 @@ _DESKTOP_CLASSES = {"Progman", "WorkerW"}
 #              runtime_id, hwnd, window_title, priority}]
 _cache = []
 _window_title = ""
+_scan_at = 0.0
+SCAN_TTL_SECONDS = 180
 
 
 def _clean(name, limit=30):
@@ -428,7 +430,7 @@ def scan():
     and popups first; dense windows cap at 60, desktop icons are
     never capped out (v3.3). Reading order within each priority.
     """
-    global _cache, _window_title
+    global _cache, _window_title, _scan_at
     if not uia.HAS_UIA:
         return [], "", "comtypes is not installed yet."
     try:
@@ -514,6 +516,7 @@ def scan():
         desk = [it for it in items if it.get("desktop")]
         _cache = non_desk[:_MAX_NON_DESKTOP] + desk
         _cache.sort(key=_sort_key)
+        _scan_at = time.time()
         _window_title = (f"Full screen · {scanned} window"
                          f"{'s' if scanned != 1 else ''}"
                          + (f" · front: {fg_title}" if fg_title else ""))
@@ -624,7 +627,7 @@ def click_cached(index):
     a fresh UIA session and invoked (fields get focus); if that
     fails, a plain mouse click at the center is the fallback.
     """
-    if index < 0 or index >= len(_cache):
+    if index < 0 or index >= len(_cache) or (time.time() - _scan_at > SCAN_TTL_SECONDS):
         raise IndexError("That scan is old. Tap Smart Scan again.")
     item = _cache[index]
     cx, cy = item["center"]
