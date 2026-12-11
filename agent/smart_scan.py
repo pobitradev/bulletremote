@@ -6,6 +6,16 @@ notifications (e.g. Chrome's "Restore pages?" bubble with its
 cross), other open windows and the taskbar. Elements are merged,
 deduped by rect+name, prioritized foreground + popups first.
 
+v4.3: DESKTOP-HOST RECLASSIFICATION - some Windows 11 builds expose
+the desktop icon host under a top-level window class other than
+Progman/WorkerW, so it was scanned as an ordinary priority-2 window
+(cap 12): its icons got marked as non-desktop duplicates alongside
+the grid markers (44 spots for 21 icons) and desktop_grid was
+starved of calibration anchors. Now a full-screen-ish window whose
+items name system icons or >=2 Desktop-folder items is recognised
+as the desktop host: its items become calibration anchors only
+(never marked), and any leftover non-desktop background items
+overlapping a desktop grid cell are stripped.
 v4.0: DESKTOP GRID CELLS ONLY - UIA desktop elements are never
 marked (duplicates/gaps by construction in v3.1-v3.9); count =
 folder items + system icons, one number per grid cell,
@@ -68,14 +78,18 @@ _TYPE_NAMES = {
 # Window classes that are shell surfaces, scanned but deprioritized
 # (taskbar / tray / desktop icons) - still tappable by number.
 _SHELL_CLASSES = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd",
-                  "Progman", "WorkerW", "NotifyIconOverflowWindow"}
+                  "Progman", "WorkerW", "SHELLDLL_DefView",
+                  "NotifyIconOverflowWindow"}
 # Per-window element caps so one huge window cannot flood the scan.
 _CAP_FOREGROUND = 44
 _CAP_POPUP = 24
 _CAP_OTHER = 12
 _CAP_SHELL = 10         # taskbar: minimal (v3.2)
 _CAP_DESKTOP = 400      # every desktop icon gets a number (v3.3)
-_DESKTOP_CLASSES = {"Progman", "WorkerW"}
+_DESKTOP_CLASSES = {"Progman", "WorkerW", "SHELLDLL_DefView"}
+# Names that only appear as desktop system icons (v4.3 host check).
+_SYSTEM_ICON_NAMES = {"recycle bin", "this pc", "my computer",
+                      "network", "control panel", "user's files"}
 
 # Last scan: [{name, name_raw, type, rect, center, is_field,
 #              runtime_id, hwnd, window_title, priority}]
@@ -268,6 +282,81 @@ def _scan_window(session, win_el, priority, hwnd, title, cap,
     return items
 
 
+def _looks_like_desktop_host(found, win_rect, screen_w, screen_h):
+    """True when a window is really the desktop icon host (v4.3).
+
+    Some Windows 11 builds host desktop icons in a top-level window
+    whose class is not Progman/WorkerW. Scanned as an ordinary
+    window, its icons were marked a second time next to the grid
+    markers. Recognition: the window covers most of the screen,
+    most of its items are icon-sized (not Explorer detail rows),
+    and the item names include a desktop system icon or at least
+    two items that live in the Desktop folders.
+    """
+    if not found:
+        return False
+    left, top, right, bottom = win_rect
+    if (right - left) < screen_w * 0.8 or \
+            (bottom - top) < screen_h * 0.8:
+        return False
+    icon_sized = sum(
+        1 for it in found
+        if it["rect"][2] - it["rect"][0] <= 340
+        and it["rect"][3] - it["rect"][1] <= 320)
+    if icon_sized < max(1, int(len(found) * 0.7)):
+        return False
+    names = {(it.get("name_raw") or it.get("name") or "")
+             .strip().lower() for it in found}
+    if names & _SYSTEM_ICON_NAMES:
+        return True
+    try:
+        folder_names = {it["name"].strip().lower()
+                        for it in desktop_grid.folder_items()}
+    except Exception:
+        folder_names = set()
+    return len(names & folder_names) >= 2
+
+
+def _reclassify_as_desktop(found):
+    """Turn host-window items into desktop calibration anchors.
+
+    They feed desktop_grid geometry/system-icon naming only and are
+    discarded before marking, so they can never duplicate a grid
+    marker.
+    """
+    for it in found:
+        it["desktop"] = True
+        it["priority"] = 3
+        it["window_title"] = "Desktop"
+    return found
+
+
+def _strip_desktop_overlaps(items):
+    """Drop background items sitting on a desktop grid cell (v4.3).
+
+    Safety net for any duplicate that still slips through as a
+    non-desktop priority-2/3 item (e.g. a second shell surface
+    reporting the same icons): if its centre lands on a marked
+    desktop cell, the grid marker already covers that icon.
+    Foreground/popup items (priority 0/1) are real UI the user is
+    looking at and are never stripped.
+    """
+    cells = [it["rect"] for it in items if it.get("desktop")]
+    if not cells:
+        return items
+    kept = []
+    for it in items:
+        if it.get("desktop") or it.get("priority", 2) in (0, 1):
+            kept.append(it)
+            continue
+        cx, cy = it["center"]
+        if any(l - 12 <= cx <= r + 12 and t - 12 <= cy <= b + 12
+               for l, t, r, b in cells):
+            continue
+        kept.append(it)
+    return kept
+
+
 # --- v3.2: smart density (one marker per meaningful target) ---
 _METADATA_RES = [re.compile(pat, re.IGNORECASE) for pat in (
     r"^\d+(\.\d+)?\s*(kb|mb|gb|tb|bytes?|b)$",          # size column
@@ -422,6 +511,49 @@ def _sort_key(it):
             it["rect"][0])
 
 
+def _merge_desktop_grid(items, cover_rects, screen_w, screen_h):
+    """Replace raw desktop items with grid markers; final list.
+
+    Desktop = GRID CELLS ONLY: UIA desktop/host items are discarded
+    for marking; they only calibrated the grid inside
+    desktop_grid. One number per cell, column-major, duplicates
+    impossible. Leftover non-desktop background duplicates on a
+    grid cell are stripped (v4.3). Dense windows cap at
+    _MAX_NON_DESKTOP; desktop markers are never capped out.
+    """
+    try:
+        desk_items = desktop_grid.build_desktop_items(
+            [it for it in items if it.get("desktop")],
+            screen_w, screen_h)
+        items = [it for it in items if not it.get("desktop")]
+        items.extend(desk_items)
+    except Exception as exc:
+        # Never fall back to the raw UIA desktop list: it contains
+        # icon/label/wrapper duplicates and is the source of the
+        # duplicate-number + missing-column regression. Fail closed
+        # for desktop markers, while leaving other window targets.
+        tasks.log("Desktop grid scan failed; suppressing raw UIA "
+                  f"desktop markers to avoid duplicates: {exc}")
+        items = [it for it in items if not it.get("desktop")]
+    # Covered desktop icons are not visible/clickable - skip only
+    # those; every VISIBLE desktop icon stays marked.
+    if cover_rects:
+        items = [it for it in items
+                 if not it.get("desktop") or not any(
+                     l <= it["center"][0] <= r
+                     and t <= it["center"][1] <= b
+                     for l, t, r, b in cover_rects)]
+    items = _strip_desktop_overlaps(items)
+    items = _dedupe_desktop(items)
+    items = _thin(items)
+    items.sort(key=_sort_key)
+    non_desk = [it for it in items if not it.get("desktop")]
+    desk = [it for it in items if it.get("desktop")]
+    merged = non_desk[:_MAX_NON_DESKTOP] + desk
+    merged.sort(key=_sort_key)
+    return merged
+
+
 def scan():
     """Full-screen scan. Returns (elements, summary, error).
 
@@ -473,49 +605,34 @@ def scan():
             # lists with a full-screen rect) must NOT filter icons
             # out - that silently ate whole columns (v3.8).
             cover_rects = [r[6] for r in ranked if r[0] in (0, 1)]
-            for priority, win_el, hwnd, title, cap, is_desk, _rect in ranked:
+            for priority, win_el, hwnd, title, cap, is_desk, rect in ranked:
                 found = _scan_window(session, win_el, priority, hwnd,
                                      title, cap, screen_w, screen_h,
                                      seen, is_desktop=is_desk)
+                if not is_desk and _looks_like_desktop_host(
+                        found, rect, screen_w, screen_h):
+                    # v4.3: this "window" is the desktop icon host
+                    # under an unknown class. Re-scan it with the
+                    # all-types desktop pass (the ordinary cap of
+                    # 12 starved grid calibration) and keep its
+                    # items as anchors only - never marked. A fresh
+                    # seen-set is used because the first pass
+                    # already registered these elements.
+                    tasks.log("Desktop host window reclassified "
+                              f"(class/title: {title!r}); using its "
+                              "icons as grid anchors only")
+                    deep = _scan_desktop(session, win_el, hwnd,
+                                         "Desktop", _CAP_DESKTOP,
+                                         screen_w, screen_h, set())
+                    found = _reclassify_as_desktop(deep or found)
+                    if priority in (0, 1) and rect in cover_rects:
+                        # The host itself must not "cover" its icons.
+                        cover_rects.remove(rect)
                 if found:
                     scanned += 1
                     items.extend(found)
-        # v4.0: desktop = GRID CELLS ONLY. UIA desktop items are
-        # discarded for marking; they only calibrated the grid
-        # inside desktop_grid. One number per cell, column-major,
-        # duplicates impossible (agent/desktop_grid.py).
-        try:
-            desk_items = desktop_grid.build_desktop_items(
-                [it for it in items if it.get("desktop")],
-                screen_w, screen_h)
-            items = [it for it in items if not it.get("desktop")]
-            items.extend(desk_items)
-        except Exception as exc:
-            # Never fall back to the raw UIA desktop list: it contains
-            # icon/label/wrapper duplicates and is the source of the
-            # duplicate-number + missing-column regression. Fail closed
-            # for desktop markers, while leaving other window targets.
-            tasks.log(f"Desktop grid scan failed; suppressing raw UIA "
-                      f"desktop markers to avoid duplicates: {exc}")
-            items = [it for it in items if not it.get("desktop")]
-        # Covered desktop icons are not visible/clickable - skip
-        # only those; every VISIBLE desktop icon stays marked.
-        if cover_rects:
-            items = [it for it in items
-                     if not it.get("desktop") or not any(
-                         l <= it["center"][0] <= r
-                         and t <= it["center"][1] <= b
-                         for l, t, r, b in cover_rects)]
-        items = _dedupe_desktop(items)
-        items = _thin(items)
-        # Foreground + popups first; reading order inside each group.
-        items.sort(key=_sort_key)
-        # Cap applies to dense windows only - desktop items are
-        # all kept, never sliced off the end (v3.3).
-        non_desk = [it for it in items if not it.get("desktop")]
-        desk = [it for it in items if it.get("desktop")]
-        _cache = non_desk[:_MAX_NON_DESKTOP] + desk
-        _cache.sort(key=_sort_key)
+        _cache = _merge_desktop_grid(items, cover_rects,
+                                     screen_w, screen_h)
         _scan_at = time.time()
         _window_title = (f"Full screen · {scanned} window"
                          f"{'s' if scanned != 1 else ''}"

@@ -1,4 +1,4 @@
-"""Desktop icons via GRID CELLS ONLY (v4.0).
+"""Desktop icons via GRID CELLS ONLY (v4.3).
 
 Fundamental change after repeated duplicate/missing markers
 (v3.1-v3.9): the UIA desktop element list is NOT used for
@@ -174,6 +174,27 @@ def _system_icon_names(uia_items):
     return [_SYSTEM_LABELS[n] for n in _SYSTEM_ORDER if n in found]
 
 
+def _filter_icon_anchors(uia_items, screen_w, screen_h):
+    """Clean icon-level anchors for grid geometry (v4.3).
+
+    UIA reports each icon several times: the icon element plus its
+    name label (Text) and picture (Image) below/inside it. Label
+    centres sit ~half a cell below the icon centre, so letting
+    them into calibration splits one grid row into two bands and
+    shrinks the measured row spacing. When real container/icon
+    elements exist, Text/Image sub-elements are dropped; they are
+    kept only as a last resort when nothing else was detected.
+    """
+    raw = [it for it in uia_items
+           if it.get("center")
+           and 0 <= it["center"][0] < screen_w
+           and 0 <= it["center"][1] < screen_h
+           and (it.get("name_raw") or it.get("name") or "").strip()]
+    containers = [it for it in raw
+                  if it.get("type") not in ("Text", "Image")]
+    return containers if len(containers) >= 2 else raw
+
+
 def _calibrate(uia_items, screen_w, screen_h):
     """Grid origin/spacing/cell size from UIA icon centres.
 
@@ -181,12 +202,7 @@ def _calibrate(uia_items, screen_w, screen_h):
     Falls back to standard Windows icon metrics when UIA
     detected nothing usable.
     """
-    anchors = [it for it in uia_items
-               if it.get("center")
-               and 0 <= it["center"][0] < screen_w
-               and 0 <= it["center"][1] < screen_h
-               and (it.get("name_raw") or it.get("name") or "")
-               .strip()]
+    anchors = _filter_icon_anchors(uia_items, screen_w, screen_h)
     if not anchors:
         return 52, 52, 104, 104, 84, 96
     cols = _clusters([it["center"][0] for it in anchors])
@@ -238,7 +254,8 @@ def build_desktop_items(uia_items, screen_w, screen_h):
     # UIA centres. UIA exposes icon, label and wrapper rectangles; using
     # their raw count/median spacing used to split one row into several
     # bands and shift every subsequent column. The grid is column-major.
-    y_centres = _clusters([it["center"][1] for it in uia_items if it.get("center")], tol=34)
+    anchors = _filter_icon_anchors(uia_items, screen_w, screen_h)
+    y_centres = _clusters([it["center"][1] for it in anchors], tol=34)
     rows_per_col = len(y_centres)
     if rows_per_col < 2:
         rows_per_col = max(1, int((screen_h - 56 - origin_y)
