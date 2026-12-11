@@ -297,28 +297,56 @@ def keys_menu():
     ])
 
 
-def mouse_menu():
-    """3x3 zones + fine nudge pad + click-by-name."""
-    rows = []
-    arrows = [["↖️", "⬆️", "↗️"], ["⬅️", "⏺️", "➡️"], ["↙️", "⬇️", "↘️"]]
-    for r in range(3):
-        rows.append([B(arrows[r][c], callback_data=f"zone:{c}{r}")
-                     for c in range(3)])
-    rows.append([B("👆 Click by Name", callback_data="click_name")])
-    rows.append([B("·", callback_data="noop"),
-                 B("↑ 40", callback_data="nudge:0:-40"),
-                 B("·", callback_data="noop")])
-    rows.append([B("← 40", callback_data="nudge:-40:0"),
-                 B("🖱️ Click", callback_data="click:left"),
-                 B("40 →", callback_data="nudge:40:0")])
-    rows.append([B("·", callback_data="noop"),
-                 B("↓ 40", callback_data="nudge:0:40"),
-                 B("·", callback_data="noop")])
-    rows.append([B("🖱️🖱️ Double", callback_data="click:double"),
-                 B("🖱️ Right", callback_data="click:right")])
-    rows.append([B("⬆️ Scroll Up", callback_data="scroll:up"),
-                 B("⬇️ Scroll Down", callback_data="scroll:down")])
-    rows.append(_back())
+MOUSE_STEPS = (5, 15, 40, 120, 300)
+MOUSE_STEP_LABELS = {5: "Fine 5", 15: "Small 15", 40: "Med 40",
+                     120: "Large 120", 300: "Huge 300"}
+MOUSE_SPEEDS = ("slow", "normal", "fast")
+
+
+def mouse_menu(step=40, speed="normal", dragging=False):
+    """Smart gesture mouse pad (v3.4).
+
+    8-direction pad moving `step` px per tap with a smooth glide;
+    repeated same-direction taps accelerate. Step size and glide
+    speed are selectable and remembered. Centre = Click. Drag
+    lock holds the left button so direction taps drag things.
+    """
+    if step not in MOUSE_STEPS:
+        step = 40
+    if speed not in MOUSE_SPEEDS:
+        speed = "normal"
+    d = step
+    diag = max(1, int(step * 0.72))
+    rows = [
+        [B("↖️", callback_data=f"nudge:{-diag}:{-diag}"),
+         B("⬆️", callback_data=f"nudge:0:{-d}"),
+         B("↗️", callback_data=f"nudge:{diag}:{-diag}")],
+        [B("⬅️", callback_data=f"nudge:{-d}:0"),
+         B("🖱️ Click", callback_data="click:left"),
+         B("➡️", callback_data=f"nudge:{d}:0")],
+        [B("↙️", callback_data=f"nudge:{-diag}:{diag}"),
+         B("⬇️", callback_data=f"nudge:0:{d}"),
+         B("↘️", callback_data=f"nudge:{diag}:{diag}")],
+        [B(f"{'✅ ' if n == step else ''}{MOUSE_STEP_LABELS[n]}",
+           callback_data=f"mstep:{n}") for n in MOUSE_STEPS],
+        [B(f"{'✅ ' if sp == speed else ''}🐢 Slow" if sp == "slow"
+           else f"{'✅ ' if sp == speed else ''}🚶 Normal" if sp == "normal"
+           else f"{'✅ ' if sp == speed else ''}🚀 Fast",
+           callback_data=f"mspeed:{sp}") for sp in MOUSE_SPEEDS],
+        [B("🖱️🖱️ Double", callback_data="click:double"),
+         B("🖱️ Right", callback_data="click:right"),
+         B("🔓 Release Drag" if dragging else "🔒 Drag Lock",
+           callback_data="mdrag")],
+        [B("↻ Repeat ×3", callback_data="mrepeat:3"),
+         B("↻ Repeat ×5", callback_data="mrepeat:5"),
+         B("👆 Click by Name", callback_data="click_name")],
+        [B("⬆️ Scroll Up", callback_data="scroll:up"),
+         B("⬇️ Scroll Down", callback_data="scroll:down")],
+        [B("↖️ Zone", callback_data="zone:00"),
+         B("⏺️ Centre", callback_data="zone:11"),
+         B("↘️ Zone", callback_data="zone:22")],
+        _back(),
+    ]
     return InlineKeyboardMarkup(rows)
 
 
@@ -355,7 +383,9 @@ def power_menu():
 
 def settings_menu(interval, auto_clean=True, live_on=True):
     return InlineKeyboardMarkup([
-        [B(f"⏱ Live refresh: {interval}s", callback_data="interval_menu"),
+        [B(f"⏱ Live refresh: {interval}s "
+           f"({'Fast' if interval <= 2 else 'Normal' if interval <= 4 else 'Slow'})",
+           callback_data="interval_menu"),
          B("🔍 Zoom view", callback_data="zoom_menu")],
         [B("🔴 Live: ON — tap to stop" if live_on
            else "⚪ Live: OFF — tap to start",
@@ -381,11 +411,16 @@ def deps_retry_menu(retry_callback="fix_packages", back="menu"):
 
 
 def interval_menu(current):
-    rows, row = [], []
-    for n in (3, 4, 5, 7, 10):
-        mark = "✅ " if n == current else ""
-        row.append(B(f"{mark}{n}s", callback_data=f"interval:{n}"))
-    rows.append(row)
+    """Live refresh speed (v3.4): Fast 2s is the fastest safe -
+    Telegram message edits are rate-limited around 1/second."""
+    rows = [[
+        B(f"{'✅ ' if current == 2 else ''}🚀 Fast 2s",
+          callback_data="interval:2"),
+        B(f"{'✅ ' if current == 4 else ''}🚶 Normal 4s",
+          callback_data="interval:4"),
+        B(f"{'✅ ' if current == 8 else ''}🐢 Slow 8s",
+          callback_data="interval:8"),
+    ]]
     rows.append([B("⬅️ Back", callback_data="settings")])
     return InlineKeyboardMarkup(rows)
 

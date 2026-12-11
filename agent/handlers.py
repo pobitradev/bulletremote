@@ -50,10 +50,31 @@ def _esc(text):
 
 
 def _interval(cfg):
+    """Live refresh seconds. Fastest safe = 2 (Telegram edit
+    rate limit is ~1/sec; v3.4 default)."""
     try:
-        return max(3, min(10, int(cfg.get("live_interval_seconds", 4))))
+        return max(2, min(10, int(cfg.get("live_interval_seconds", 2))))
     except (TypeError, ValueError):
-        return 4
+        return 2
+
+
+def _mouse_step(cfg):
+    try:
+        step = int(cfg.get("mouse_step", 40))
+    except (TypeError, ValueError):
+        step = 40
+    return step if step in menus.MOUSE_STEPS else 40
+
+
+def _mouse_speed(cfg):
+    speed = cfg.get("mouse_speed", "normal")
+    return speed if speed in menus.MOUSE_SPEEDS else "normal"
+
+
+def _mouse_menu(context):
+    return menus.mouse_menu(
+        step=_mouse_step(_cfg or {}), speed=_mouse_speed(_cfg or {}),
+        dragging=bool(context.user_data.get("mouse_dragging")))
 
 
 def _auto_clean(cfg):
@@ -490,7 +511,7 @@ def register(app, cfg):
                    f"(e.g. <b>22</b>) and send — it gets tapped.\n"
                    f"🖥️ {_esc(title or 'Full screen')} · "
                    f"Top list {page + 1}/{pages}\n"
-                   "⚫ black badge = tap · ⚪ white badge = text field (tap, then type)")
+                   "🟡 yellow badge = tap · 🔵 blue badge = text field (tap, then type)")
         if note:
             caption = note + "\n" + caption
         markup = menus.scan_menu(
@@ -1000,10 +1021,56 @@ def register(app, cfg):
                 _post_action_refresh(bot, chat_id, delay=1)
 
             elif data == "mouse":
+                await _show(
+                    bot, chat_id,
+                    "🖱️ <b>Mouse Pad</b> — red circle = cursor 👆\n"
+                    "Tap a direction to glide there (same direction "
+                    "again = faster 🚀), centre = Click.\n"
+                    "Pick step size + speed below; 🔒 Drag Lock "
+                    "holds the button so directions drag things.",
+                    _mouse_menu(context))
+
+            elif data.startswith("mstep:"):
+                cfg["mouse_step"] = int(data.split(":")[1])
+                save_config(cfg)
                 await _show(bot, chat_id,
-                            "🖱️ <b>Mouse</b> — red circle on screen = cursor 👆\nTap a zone or use fine nudge, "
-                            "there, then tap Click.",
-                            menus.mouse_menu())
+                            f"🖱️ <b>Mouse Pad</b> — step "
+                            f"<b>{cfg['mouse_step']}px</b> per tap 👆",
+                            _mouse_menu(context))
+
+            elif data.startswith("mspeed:"):
+                cfg["mouse_speed"] = data.split(":")[1]
+                save_config(cfg)
+                await _show(bot, chat_id,
+                            f"🖱️ <b>Mouse Pad</b> — glide speed "
+                            f"<b>{cfg['mouse_speed']}</b> 👆",
+                            _mouse_menu(context))
+
+            elif data == "mdrag":
+                if context.user_data.get("mouse_dragging"):
+                    await asyncio.to_thread(input_control.mouse_up)
+                    context.user_data["mouse_dragging"] = False
+                    text = "🔓 Drag released — dropped there 👆"
+                else:
+                    await asyncio.to_thread(input_control.mouse_down)
+                    context.user_data["mouse_dragging"] = True
+                    text = ("🔒 <b>Drag locked</b> — button held. "
+                            "Tap directions to drag, then "
+                            "🔓 Release Drag to drop 👆")
+                tasks.log("Mouse drag lock toggled")
+                await _show(bot, chat_id, text, _mouse_menu(context))
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            elif data.startswith("mrepeat:"):
+                times = int(data.split(":")[1])
+                last = context.user_data.get("last_nudge")
+                if last:
+                    dx, dy = last
+                    for _ in range(times):
+                        await asyncio.to_thread(
+                            input_control.smooth_nudge, dx, dy,
+                            _mouse_speed(cfg))
+                _post_action_refresh(bot, chat_id, delay=1)
 
             elif data.startswith("zone:"):
                 c, r = int(data[5]), int(data[6])
@@ -1012,6 +1079,9 @@ def register(app, cfg):
 
             elif data.startswith("click:"):
                 kind = data.split(":", 1)[1]
+                if context.user_data.get("mouse_dragging"):
+                    await asyncio.to_thread(input_control.mouse_up)
+                    context.user_data["mouse_dragging"] = False
                 if kind == "double":
                     await asyncio.to_thread(input_control.click, "left", 2)
                 else:
@@ -1029,7 +1099,28 @@ def register(app, cfg):
 
             elif data.startswith("nudge:"):
                 _, dx, dy = data.split(":")
-                await asyncio.to_thread(input_control.nudge, int(dx), int(dy))
+                dx, dy = int(dx), int(dy)
+                # Smart acceleration: same direction tapped again
+                # quickly glides further (x1 -> x1.6 -> x2.4 -> x3.5),
+                # like flicking a touchpad. New direction = reset.
+                import time as _time
+                now = _time.time()
+                last = context.user_data.get("last_nudge")
+                streak = context.user_data.get("nudge_streak", 0)
+                if (last == (dx, dy)
+                        and now - context.user_data.get(
+                            "last_nudge_at", 0) < 2.5):
+                    streak = min(streak + 1, 3)
+                else:
+                    streak = 0
+                factor = (1, 1.6, 2.4, 3.5)[streak]
+                context.user_data["last_nudge"] = (dx, dy)
+                context.user_data["nudge_streak"] = streak
+                context.user_data["last_nudge_at"] = now
+                await asyncio.to_thread(
+                    input_control.smooth_nudge,
+                    int(dx * factor), int(dy * factor),
+                    _mouse_speed(cfg))
                 _post_action_refresh(bot, chat_id, delay=1)
 
             elif data == "click_name":
@@ -1039,7 +1130,7 @@ def register(app, cfg):
                                 "📦 Installing its package (comtypes) "
                                 "automatically - progress below, then "
                                 "the list appears by itself...",
-                                menus.mouse_menu())
+                                _mouse_menu(context))
                     ok, result = await ensure_deps(
                         bot, chat_id, only=["comtypes"])
                     if not ok or not ui_click.HAS_UIA:
@@ -1054,7 +1145,7 @@ def register(app, cfg):
                 if err:
                     await _show(bot, chat_id,
                                 f"👆 <b>Click by Name</b>\n{_esc(err)}",
-                                menus.mouse_menu())
+                                _mouse_menu(context))
                 else:
                     await _show(
                         bot, chat_id,
@@ -1069,7 +1160,7 @@ def register(app, cfg):
                             "🔍 Send part of a button/link name now "
                             "(e.g. <b>you</b> for YouTube) and I will "
                             "filter the list.",
-                            menus.mouse_menu())
+                            _mouse_menu(context))
 
             elif data.startswith("click_el:"):
                 idx = int(data.split(":")[1])
@@ -1078,10 +1169,10 @@ def register(app, cfg):
                     tasks.log(f"Click by name: {name}")
                     await _show(bot, chat_id,
                                 f"👆 Clicked <b>{_esc(name)}</b> — watch the screen 👆",
-                                menus.mouse_menu())
+                                _mouse_menu(context))
                 except Exception as e:
                     await _show(bot, chat_id,
-                                f"❌ Click failed: {_esc(e)}", menus.mouse_menu())
+                                f"❌ Click failed: {_esc(e)}", _mouse_menu(context))
                 _post_action_refresh(bot, chat_id, delay=1)
 
             # ---------------- Windows (corner controls) ----------------

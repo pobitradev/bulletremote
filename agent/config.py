@@ -10,7 +10,9 @@ EXAMPLE_PATH = os.path.join(BASE_DIR, "config.example.json")
 DEFAULTS = {
     "screenshot_max_width": 1280,
     "screenshot_jpeg_quality": 70,
-    "live_interval_seconds": 4,
+    "live_interval_seconds": 2,  # Fast (v3.4 default)
+    "mouse_speed": "normal",
+    "mouse_step": 40,
     "live_on": True,
     "zoom_view": "full",
     "auto_clean_chat": True,
@@ -28,6 +30,15 @@ def load_config():
         cfg = json.load(f)
     for k, v in DEFAULTS.items():
         cfg.setdefault(k, v)
+    # v3.4 one-time migration: fastest safe live refresh (2s) as
+    # the new default; afterwards the user's Settings choice sticks.
+    if not cfg.get("live_speed_migrated"):
+        cfg["live_interval_seconds"] = 2
+        cfg["live_speed_migrated"] = True
+        try:
+            save_config(cfg)
+        except Exception:
+            pass
     return cfg
 
 

@@ -180,3 +180,68 @@ def scroll(amount):
         pyautogui.scroll(int(amount) * 3)
     else:
         _user32().mouse_event(_MOUSE["wheel"], 0, 0, int(amount) * 120, 0)
+
+
+def cursor_pos():
+    """Current cursor (x, y) or None."""
+    try:
+        import ctypes
+
+        class POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        pt = POINT()
+        _user32().GetCursorPos(ctypes.byref(pt))
+        return pt.x, pt.y
+    except Exception:
+        return None
+
+
+# Glide duration per speed setting (v3.4 mouse pad).
+_SPEED_SECONDS = {"slow": 0.45, "normal": 0.25, "fast": 0.10}
+
+
+def smooth_nudge(dx, dy, speed="normal"):
+    """Gesture-style glide: cursor accelerates then settles.
+
+    Splits the move into small steps with ease-in-out so it feels
+    like dragging a finger on a touchpad, not teleporting. Works
+    while the left button is held (drag lock) too.
+    """
+    dx, dy = int(dx), int(dy)
+    if not dx and not dy:
+        return cursor_pos()
+    pos = cursor_pos()
+    if pos is None:
+        nudge(dx, dy)
+        return None
+    x0, y0 = pos
+    total = _SPEED_SECONDS.get(speed, 0.25)
+    dist = max(abs(dx), abs(dy))
+    steps = max(4, min(24, dist // 6))
+    for i in range(1, steps + 1):
+        t = i / steps
+        ease = t * t * (3 - 2 * t)  # smoothstep
+        nx, ny = int(x0 + dx * ease), int(y0 + dy * ease)
+        if HAS_PYAUTOGUI:
+            pyautogui.moveTo(nx, ny, duration=0)
+        else:
+            _user32().SetCursorPos(nx, ny)
+        time.sleep(total / steps)
+    return cursor_pos()
+
+
+def mouse_down(button="left"):
+    """Press and HOLD a mouse button (drag lock)."""
+    if HAS_PYAUTOGUI:
+        pyautogui.mouseDown(button=button)
+    else:
+        _user32().mouse_event(_MOUSE[f"{button}_down"], 0, 0, 0, 0)
+
+
+def mouse_up(button="left"):
+    """Release a held mouse button (drag lock off)."""
+    if HAS_PYAUTOGUI:
+        pyautogui.mouseUp(button=button)
+    else:
+        _user32().mouse_event(_MOUSE[f"{button}_up"], 0, 0, 0, 0)
