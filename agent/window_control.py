@@ -198,3 +198,12 @@ def foreground_info():
     except Exception:
         pass
     return info
+
+
+def restore_foreground():
+    """Restore front window from maximized/minimized. Returns title."""
+    u = _u32()
+    hwnd = u.GetForegroundWindow()
+    title = _title(u, hwnd)
+    u.ShowWindow(hwnd, SW_RESTORE)
+    return title

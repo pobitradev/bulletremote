@@ -76,3 +76,10 @@ def is_running(process_name):
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
     return False
+
+
+def live_status():
+    """Compact CPU/RAM for Live Status (short sample, non-blocking-ish)."""
+    cpu = psutil.cpu_percent(interval=0.2)
+    vm = psutil.virtual_memory()
+    return cpu, _gb(vm.used), _gb(vm.total), vm.percent

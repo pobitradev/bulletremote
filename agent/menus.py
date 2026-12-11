@@ -39,7 +39,7 @@ def _clamp_page(page, pages):
     return max(0, min(page, max(1, pages) - 1))
 
 
-def main_card(live_on=True, update_version=None):
+def main_card(live_on=True, update_version=None, resume=False):
     """Simple main card: few buttons only, so the PC screen photo
     shows BIG. Everything else lives in More. Update button still
     sits FIRST when an update is known."""
@@ -47,11 +47,14 @@ def main_card(live_on=True, update_version=None):
                 if live_on else
                 B("⚪ Live OFF", callback_data="live_toggle"))
     rows = []
-    if update_version:
+    if resume:
+        rows.append([B("▶️ Resume Live", callback_data="resume_live")])
+    if update_version and not resume:
         rows.append([B(f"🆕 Update to v{update_version}",
                        callback_data="update")])
     rows += [
-        [B("🎯 Smart Scan — tap by number", callback_data="smart_scan")],
+        [B("🎯 Smart Scan", callback_data="smart_scan"),
+         B("🔎 Region Scan", callback_data="region_menu")],
         [live_btn, B("📸 Screenshot", callback_data="ss")],
         [B("⌨️ Type", callback_data="type_text"),
          B("🖱️ Mouse", callback_data="mouse")],
@@ -109,12 +112,13 @@ def more_menu(live_on=True):
          B("🪟 Windows", callback_data="windows"),
          B("🔍 Zoom", callback_data="zoom_menu")],
         [B("🧭 Navigate", callback_data="navigate"),
-         B("🐍 Scripts", callback_data="scripts"),
-         B("🖥️ System", callback_data="system")],
-        [B("🔌 Power", callback_data="power"),
-         B("🔧 Settings", callback_data="settings"),
-         B("⬆️ Update", callback_data="update")],
-        _back(),
+         B("↕️ Scroll", callback_data="scroll_menu"),
+         B("📊 Live Status", callback_data="live_status")],
+        [B("🐍 Scripts", callback_data="scripts"),
+         B("🖥️ System", callback_data="system"),
+         B("🔌 Power", callback_data="power")],
+        [B("🔧 Settings", callback_data="settings"),
+         B("⬆️ Update", callback_data="update")] + _back(),
     ])
 
 
@@ -400,11 +404,16 @@ def mouse_settings_menu(step=40, speed="normal"):
         speed = "normal"
     speed_labels = {"slow": "🐢 Slow", "normal": "🚶 Normal",
                     "fast": "🚀 Fast"}
+    preset = ("fine" if (step, speed) == (5, "slow") else
+              "fast" if (step, speed) == (120, "fast") else
+              "normal" if (step, speed) == (40, "normal") else "")
     return InlineKeyboardMarkup([
+        [B(f"{'✅ ' if preset == k else ''}{label}",
+           callback_data=f"mpreset:{k}")
+         for k, label in (("fine", "🐢 Fine"), ("normal", "🚶 Normal"),
+                          ("fast", "🚀 Fast"))],
         [B(f"{'✅ ' if n == step else ''}{MOUSE_STEP_LABELS[n]}",
            callback_data=f"mstep:{n}") for n in MOUSE_STEPS],
-        [B(f"{'✅ ' if sp == speed else ''}{speed_labels[sp]}",
-           callback_data=f"mspeed:{sp}") for sp in MOUSE_SPEEDS],
         [B("⬆️ Scroll", callback_data="scroll:up"),
          B("⬇️ Scroll", callback_data="scroll:down"),
          B("↻ ×3", callback_data="mrepeat:3"),
@@ -541,8 +550,8 @@ def windows_menu(windows, foreground_title="", maximized=False, page=0):
     page = _clamp_page(page, pages)
     rows = [
         [B("➖ Minimize", callback_data="win_min"),
-         B("🗗 Restore" if maximized else "🗖 Maximize",
-           callback_data="win_max"),
+         B("🗖 Maximize", callback_data="win_max"),
+         B("🗗 Restore", callback_data="win_restore"),
          B("✖️ Close", callback_data="win_close_ask")],
         [B("🖥️ Desktop", callback_data="win_desktop"),
          B("🗂️ Task View", callback_data="win_taskview"),
@@ -652,5 +661,66 @@ def scan_fail_menu():
         [B("🔄 Try Smart Scan again", callback_data="smart_scan")],
         [B("👆 Click by Name", callback_data="click_name"),
          B("🎮 D-Pad", callback_data="keys")],
+        _back(),
+    ])
+
+
+def region_menu():
+    """Region Scan choices: quadrants / halves / center (3 rows)."""
+    return InlineKeyboardMarkup([
+        [B("↖️ Top-Left", callback_data="region_scan:tl"),
+         B("↗️ Top-Right", callback_data="region_scan:tr")],
+        [B("↙️ Bottom-Left", callback_data="region_scan:bl"),
+         B("↘️ Bottom-Right", callback_data="region_scan:br")],
+        [B("⬆️ Top", callback_data="region_scan:top"),
+         B("🎯 Center", callback_data="region_scan:center"),
+         B("⬇️ Bottom", callback_data="region_scan:bottom")],
+        [B("🎯 Full Smart Scan", callback_data="smart_scan")] + _back(),
+    ])
+
+
+def region_scan_menu(items, region):
+    """items: [(global_idx, local_number, name, is_field)] top 10."""
+    btns = []
+    for idx, number, name, is_field in items:
+        label = name if len(name) <= 8 else name[:7] + "…"
+        icon = "⌨️" if is_field else ""
+        btns.append(B(f"{number}·{icon}{label}",
+                      callback_data=f"region_tap:{region}:{idx}"))
+    rows = _rows(btns, 4)
+    rows.append([B("🔄 Re-scan region",
+                   callback_data=f"region_scan:{region}"),
+                 B("🔎 Regions", callback_data="region_menu")])
+    rows.append([B("🎯 Full Scan", callback_data="smart_scan"),
+                 B("✖️ Exit Scan", callback_data="scan_exit")])
+    return InlineKeyboardMarkup(rows[:5])
+
+
+def scroll_menu(scrolling=False):
+    """Timed scroll presets + page scroll (max 5 rows)."""
+    rows = [
+        [B("⬆️ Up", callback_data="scroll:up"),
+         B("⬇️ Down", callback_data="scroll:down")],
+        [B("⏫ Page Up", callback_data="key:pageup"),
+         B("⏬ Page Down", callback_data="key:pagedown")],
+        [B("⬇️ Scroll 3s", callback_data="tscroll:down:3"),
+         B("⬇️ Scroll 5s", callback_data="tscroll:down:5"),
+         B("⬇️ Scroll 10s", callback_data="tscroll:down:10")],
+        [B("⬆️ Scroll 3s", callback_data="tscroll:up:3"),
+         B("⬆️ Scroll 5s", callback_data="tscroll:up:5"),
+         B("⬆️ Scroll 10s", callback_data="tscroll:up:10")],
+    ]
+    if scrolling:
+        rows.append([B("⏹️ Stop Scroll", callback_data="scroll_stop")]
+                    + _back())
+    else:
+        rows.append(_back())
+    return InlineKeyboardMarkup(rows)
+
+
+def live_status_menu():
+    return InlineKeyboardMarkup([
+        [B("🔄 Refresh Status", callback_data="live_status"),
+         B("🪟 Windows", callback_data="windows")],
         _back(),
     ])

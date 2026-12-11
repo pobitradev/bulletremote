@@ -28,6 +28,8 @@ from .config import save_config
 # Live card state per chat:
 # {message_id, task, hash, caption, markup, live}
 _cards = {}
+_scroll_tasks = {}
+_last_action = {"text": "—", "at": None}
 _cfg = None  # set by register(); used by send_live_card() from main.py
 
 # v3.6 update awareness: newest version seen on GitHub (None = up to
@@ -147,7 +149,7 @@ def _main_caption(cfg):
     if _live_on():
         return (banner + f"🔴 <b>LIVE</b> · BulletRemote v{updater.current_version()} · "
                 f"{datetime.now():%I:%M %p}{front}\n"
-                f"Live refresh every 3s{zoom_note}. Control below 👇")
+                f"Live refresh every 5s{zoom_note} · auto-off after 10 min idle. Control below 👇")
     return (banner + f"📸 <b>SCREENSHOT mode</b> · BulletRemote "
             f"v{updater.current_version()} · "
             f"{datetime.now():%I:%M %p}{front}\n"
@@ -222,8 +224,49 @@ async def _edit_card_photo(bot, chat_id, force=False):
 # when windows open/close or pages change. Coalesced: one refresh
 # at a time, generation guard so a tap's fresh scan always wins,
 # RetryAfter respected - Telegram API stays safe.
-_SCAN_LIVE_INTERVAL = 3.0
-_LIVE_FIXED_INTERVAL = 3.0
+_SCAN_LIVE_INTERVAL = 5.0
+_LIVE_FIXED_INTERVAL = 5.0
+_LIVE_MAX_SECONDS = 600  # 10 min continuous, then auto-off (v4.5)
+
+
+def _live_expired(now, last_interaction, max_seconds=_LIVE_MAX_SECONDS):
+    """True when live ran 10 min with no interaction (pure)."""
+    return bool(last_interaction) and now - last_interaction >= max_seconds
+
+
+def _touch_live(chat_id, now=None):
+    """Any interaction resets the 10-min live timer."""
+    state = _cards.get(chat_id)
+    if state:
+        state["last_interaction_at"] = now or time.monotonic()
+
+
+def _region_filter(elements, rect):
+    """[(local_number, global_idx, item)] whose centre is in rect."""
+    out = []
+    for idx, it in enumerate(elements):
+        cx, cy = it["center"]
+        if rect[0] <= cx < rect[2] and rect[1] <= cy < rect[3]:
+            out.append((len(out) + 1, idx, it))
+    return out
+
+
+def _region_caption_markup(elements, region, rect, note=None):
+    found = _region_filter(elements, rect)
+    ranked = sorted(found, key=lambda t: -smart_scan.priority_score(t[2]))
+    top = ranked[:10]
+    label = screenshot.REGION_LABELS.get(region, region)
+    caption = (f"🔎 <b>Region Scan — {label}</b> · {len(found)} spots 👆\n"
+               "Zoomed crop; tap a number button or <b>type its number</b> "
+               "— it clicks the real spot on the PC.\n"
+               f"🔴 live {datetime.now():%I:%M:%S %p} · "
+               "🟡 tap · 🔵 text field")
+    if note:
+        caption = note + "\n" + caption
+    markup = menus.region_scan_menu(
+        [(idx, num, it["name"], it["is_field"]) for num, idx, it in top],
+        region)
+    return caption[:1024], markup, found
 
 
 def _live_due(now, last, interval=_SCAN_LIVE_INTERVAL):
@@ -271,17 +314,34 @@ async def _refresh_scan_live(bot, chat_id):
             tasks.log(f"Live scan refresh skipped: {err or 'empty'}")
             state["last_scan_edit_at"] = time.monotonic()
             return False
-        markers = [(i + 1, it["rect"], it["is_field"],
-                    bool(it.get("desktop")))
-                   for i, it in enumerate(elements)]
-        data = await asyncio.to_thread(
-            screenshot.capture_scan_frame, markers)
+        region = state.get("scan_region")
+        if region:
+            sw, sh = input_control.screen_size()
+            rect = screenshot.region_rect(region, sw, sh)
+            found = _region_filter(elements, rect)
+            markers = [(num, it["rect"], it["is_field"],
+                        bool(it.get("desktop")))
+                       for num, _idx, it in found]
+            data = await asyncio.to_thread(
+                screenshot.capture_region_scan_frame, markers, rect)
+        else:
+            markers = [(i + 1, it["rect"], it["is_field"],
+                        bool(it.get("desktop")))
+                       for i, it in enumerate(elements)]
+            data = await asyncio.to_thread(
+                screenshot.capture_scan_frame, markers)
         state = _cards.get(chat_id)
         if (not state or not state.get("scan")
                 or state.get("scan_gen", 0) != gen):
             return False
-        caption, markup, page = _scan_caption_markup(
-            elements, title, state.get("scan_page", 0))
+        if region:
+            caption, markup, found = _region_caption_markup(
+                elements, region, rect)
+            state["region_map"] = [idx for _n, idx, _it in found]
+            page = 0
+        else:
+            caption, markup, page = _scan_caption_markup(
+                elements, title, state.get("scan_page", 0))
         try:
             await bot.edit_message_media(
                 chat_id=chat_id, message_id=state["message_id"],
@@ -314,10 +374,40 @@ async def _refresh_scan_live(bot, chat_id):
 
 # v3.5 variable refresh tuning:
 _POLL_SECONDS = 0.5        # local screen check (nothing sent)
-_MIN_EDIT_GAP = 2.5        # continuous change (movie/moving):
+_MIN_EDIT_GAP = 5.0        # continuous change (movie/moving):
                            # never edit faster than this - API safe
 _INSTANT_AFTER_STILL = 4.0  # first change after stillness this
                            # long goes out immediately, no gap wait
+
+
+async def _auto_off_live(bot, chat_id):
+    """10 min continuous live with no interaction: pause live to
+    protect the Telegram rate limit, warn + Resume button on top."""
+    state = _cards.get(chat_id)
+    if not state:
+        return
+    state["live"] = False
+    state["live_auto_off"] = True
+    state["scan"] = False
+    state["scan_region"] = None
+    tasks.log("Live auto-off after 10 min (rate-limit protection)")
+    caption = ("⏸️ <b>Live paused</b> — it ran 10 minutes without "
+               "interaction, so it stopped itself to protect the "
+               "Telegram rate limit.\n"
+               "Tap <b>▶️ Resume Live</b> on top to continue 👇")
+    state["caption"] = caption
+    state["markup"] = menus.main_card(
+        True, _update_available(), resume=True)
+    state["main_view"] = True
+    try:
+        await bot.edit_message_caption(
+            chat_id=chat_id, message_id=state["message_id"],
+            caption=caption, parse_mode="HTML",
+            reply_markup=state["markup"])
+    except RetryAfter as e:
+        state["retry_until"] = time.monotonic() + e.retry_after + 1
+    except TelegramError:
+        pass
 
 
 async def _live_loop(bot, chat_id):
@@ -337,6 +427,11 @@ async def _live_loop(bot, chat_id):
             await asyncio.sleep(_POLL_SECONDS)
             state = _cards.get(chat_id)
             if not state or not state.get("live"):
+                break
+            if _live_on() and _live_expired(
+                    time.monotonic(),
+                    state.get("last_interaction_at")):
+                await _auto_off_live(bot, chat_id)
                 break
             if state.get("scan"):
                 # v4.4: live DURING scan - fresh markers every 3s.
@@ -358,8 +453,7 @@ async def _live_loop(bot, chat_id):
                 if changed:
                     still_for = now - state.get("last_change_at",
                                                 last_edit)
-                    gap_ok = (now - last_edit >= _MIN_EDIT_GAP
-                              or still_for >= _INSTANT_AFTER_STILL)
+                    gap_ok = now - last_edit >= _MIN_EDIT_GAP
                     if gap_ok:
                         # Recaptures inside, so the frame sent is
                         # always the latest (queue-latest).
@@ -460,6 +554,8 @@ async def send_live_card(bot, chat_id, caption=None):
                        "last_edit_at": time.monotonic(),
                        "last_change_at": time.monotonic(),
                        "markup": markup, "live": _live_on(),
+                       "last_interaction_at": time.monotonic(),
+                       "live_auto_off": False,
                        "main_view": _is_main_caption(caption),
                        "cleanup_task": asyncio.create_task(
                            _cleanup_loop(bot, chat_id))}
@@ -728,7 +824,7 @@ def register(app, cfg):
             "Live screen on top, control buttons below 👇")
 
     async def _show_scan(bot, chat_id, context, page=0, rescan=True,
-                         note=None):
+                         note=None, region=None):
         """Smart Scan: numbered markers on screen + matching buttons."""
         state = _cards.get(chat_id)
         if not smart_scan.HAS_UIA:
@@ -760,15 +856,38 @@ def register(app, cfg):
                         menus.scan_fail_menu())
             _post_action_refresh(bot, chat_id, delay=1)
             return
-        caption, markup, page = _scan_caption_markup(
-            elements, title, page, note=note)
+        if region:
+            sw, sh = input_control.screen_size()
+            rect = screenshot.region_rect(region, sw, sh)
+            caption, markup, found = _region_caption_markup(
+                elements, region, rect, note=note)
+            if not found:
+                if state:
+                    state["scan"] = False
+                await _show(bot, chat_id,
+                            "🔎 <b>Region Scan</b>\nNothing tappable "
+                            "in that region. Try another region or "
+                            "Full Smart Scan.", menus.region_menu())
+                return
+            markers = [(num, it["rect"], it["is_field"],
+                        bool(it.get("desktop")))
+                       for num, _idx, it in found]
+            region_map = [idx for _n, idx, _it in found]
+        else:
+            caption, markup, page = _scan_caption_markup(
+                elements, title, page, note=note)
+            markers = [(i + 1, it["rect"], it["is_field"],
+                        bool(it.get("desktop")))
+                       for i, it in enumerate(elements)]
+            region_map = None
         context.user_data["scan_page"] = page
-        markers = [(i + 1, it["rect"], it["is_field"],
-                    bool(it.get("desktop")))
-                   for i, it in enumerate(elements)]
         try:
-            data = await asyncio.to_thread(
-                screenshot.capture_scan_frame, markers)
+            if region:
+                data = await asyncio.to_thread(
+                    screenshot.capture_region_scan_frame, markers, rect)
+            else:
+                data = await asyncio.to_thread(
+                    screenshot.capture_scan_frame, markers)
         except Exception as e:
             if state:
                 state["scan"] = False
@@ -781,6 +900,8 @@ def register(app, cfg):
             await send_live_card(bot, chat_id)
             state = _cards.get(chat_id)
         state["scan"] = True
+        state["scan_region"] = region
+        state["region_map"] = region_map
         state["scan_page"] = page
         state["scan_gen"] = state.get("scan_gen", 0) + 1
         state["last_scan_edit_at"] = time.monotonic()
@@ -809,6 +930,7 @@ def register(app, cfg):
                                    "task": None, "hash": None,
                                    "caption": caption[:1024],
                                    "markup": markup, "live": _live_on(),
+                                   "last_interaction_at": time.monotonic(),
                                    "main_view": False, "scan": True,
                                    "scan_page": page,
                                    "last_scan_edit_at": time.monotonic()}
@@ -817,10 +939,10 @@ def register(app, cfg):
             await asyncio.sleep(e.retry_after + 1)
         except TelegramError:
             pass
-        tasks.log(f"Smart Scan: {len(elements)} elements, "
-                  f"top list {page + 1}/{pages}, window: {title}")
+        tasks.log(f"Smart Scan{' region=' + region if region else ''}: "
+                  f"{len(elements)} elements, window: {title}")
 
-    async def _scan_tap(bot, chat_id, context, idx):
+    async def _scan_tap(bot, chat_id, context, idx, region=None):
         """Tap scan element idx (button or typed number), then re-scan."""
         _st = _cards.get(chat_id)
         if _st:
@@ -850,7 +972,7 @@ def register(app, cfg):
         else:
             await asyncio.sleep(2)  # let the page react
             await _show_scan(
-                bot, chat_id, context, page=0,
+                bot, chat_id, context, page=0, region=region,
                 note=f"👆 Tapped <b>{_esc(item['name'])}</b> — "
                      "fresh scan 👇")
 
@@ -869,6 +991,10 @@ def register(app, cfg):
         chat = q.message.chat
         chat_id = chat.id
         bot = context.bot
+        if data != "noop":
+            _touch_live(chat_id)
+            _last_action["text"] = data
+            _last_action["at"] = datetime.now()
 
         # v3.6 update awareness: any button tap may trigger a
         # background VERSION check (throttled, non-blocking), and
@@ -884,14 +1010,17 @@ def register(app, cfg):
                                "task": None, "hash": None,
                                "last_edit_at": 0, "last_change_at": 0,
                                "caption": _main_caption(cfg),
-                               "markup": _main_markup(), "live": _live_on()}
+                               "markup": _main_markup(), "live": _live_on(),
+                               "last_interaction_at": time.monotonic()}
             _ensure_loop(bot, chat_id)
 
         # Leaving Smart Scan for any other menu resumes the live photo.
-        if not data.startswith("scan") and data != "smart_scan":
+        if (not data.startswith(("scan", "region"))
+                and data != "smart_scan"):
             state = _cards.get(chat_id)
             if state and state.get("scan"):
                 state["scan"] = False
+                state["scan_region"] = None
                 _post_action_refresh(bot, chat_id, delay=1)
 
         try:
@@ -922,6 +1051,8 @@ def register(app, cfg):
                 state = _cards.get(chat_id)
                 if state:
                     state["live"] = _live_on()
+                    state["live_auto_off"] = False
+                    _touch_live(chat_id)
                     if _live_on():
                         _ensure_loop(bot, chat_id)
                     elif state.get("task"):
@@ -942,8 +1073,38 @@ def register(app, cfg):
                 _post_action_refresh(bot, chat_id, delay=1)
 
             # ---------------- v2.4: Smart Scan ----------------
+            elif data == "resume_live":
+                cfg["live_on"] = True
+                save_config(cfg)
+                state = _cards.get(chat_id)
+                if state:
+                    state["live"] = True
+                    state["live_auto_off"] = False
+                    _touch_live(chat_id)
+                    _ensure_loop(bot, chat_id)
+                tasks.log("Live resumed by owner")
+                await _show(bot, chat_id, _main_caption(cfg),
+                            _main_markup())
+                await _edit_card_photo(bot, chat_id, force=True)
+
             elif data == "smart_scan":
                 await _show_scan(bot, chat_id, context, page=0)
+
+            elif data == "region_menu":
+                await _show(bot, chat_id,
+                            "🔎 <b>Region Scan</b> — pick a part of "
+                            "the screen; it zooms in with numbers, "
+                            "tap maps to the real spot:",
+                            menus.region_menu())
+
+            elif data.startswith("region_scan:"):
+                await _show_scan(bot, chat_id, context, page=0,
+                                 region=data.split(":", 1)[1])
+
+            elif data.startswith("region_tap:"):
+                _r, region, idx = data.split(":", 2)
+                await _scan_tap(bot, chat_id, context, int(idx),
+                                region=region)
 
             elif data.startswith("scan_page:"):
                 await _show_scan(bot, chat_id, context,
@@ -988,6 +1149,7 @@ def register(app, cfg):
                 state = _cards.get(chat_id)
                 if state:
                     state["scan"] = False
+                    state["scan_region"] = None
                 await _show(bot, chat_id, _main_caption(cfg),
                             _main_markup())
                 await _edit_card_photo(bot, chat_id, force=True)
@@ -1344,6 +1506,18 @@ def register(app, cfg):
                             "glide speed, scroll, zones:",
                             _mouse_settings_menu(context))
 
+            elif data.startswith("mpreset:"):
+                presets = {"fine": (5, "slow"), "normal": (40, "normal"),
+                           "fast": (120, "fast")}
+                step, speed = presets.get(data.split(":", 1)[1],
+                                          (40, "normal"))
+                cfg["mouse_step"], cfg["mouse_speed"] = step, speed
+                save_config(cfg)
+                await _show(bot, chat_id,
+                            f"⚙️ <b>Mouse preset: {data.split(':',1)[1]}</b>"
+                            f" — step {step}px, glide {speed} 👆",
+                            _mouse_settings_menu(context))
+
             elif data.startswith("mstep:"):
                 cfg["mouse_step"] = int(data.split(":")[1])
                 save_config(cfg)
@@ -1402,6 +1576,48 @@ def register(app, cfg):
                     await asyncio.to_thread(input_control.click, kind, 1)
                 tasks.log(f"Mouse click: {kind}")
                 _post_action_refresh(bot, chat_id, delay=1)
+
+            elif data == "scroll_menu":
+                await _show(bot, chat_id,
+                            "↕️ <b>Scroll</b> — tap, page, or timed "
+                            "auto-scroll (3/5/10s):",
+                            menus.scroll_menu(
+                                chat_id in _scroll_tasks))
+
+            elif data == "scroll_stop":
+                task = _scroll_tasks.pop(chat_id, None)
+                if task:
+                    task.cancel()
+                await _show(bot, chat_id, "⏹️ <b>Scroll stopped</b>",
+                            menus.scroll_menu(False))
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            elif data.startswith("tscroll:"):
+                _t, direction, secs = data.split(":")
+                secs = max(1, min(10, int(secs)))
+                old = _scroll_tasks.pop(chat_id, None)
+                if old:
+                    old.cancel()
+                async def _timed_scroll(direction=direction, secs=secs):
+                    try:
+                        end = time.monotonic() + secs
+                        amount = 3 if direction == "up" else -3
+                        while time.monotonic() < end:
+                            await asyncio.to_thread(
+                                input_control.scroll, amount)
+                            await asyncio.sleep(0.5)
+                    except asyncio.CancelledError:
+                        pass
+                    finally:
+                        _scroll_tasks.pop(chat_id, None)
+                        _post_action_refresh(bot, chat_id, delay=1)
+                _scroll_tasks[chat_id] = asyncio.create_task(
+                    _timed_scroll())
+                tasks.log(f"Timed scroll {direction} {secs}s")
+                await _show(bot, chat_id,
+                            f"↕️ <b>Scrolling {direction} for {secs}s</b>"
+                            " — tap ⏹️ Stop Scroll to stop early.",
+                            menus.scroll_menu(True))
 
             elif data.startswith("scroll:"):
                 amount = 5 if data.endswith("up") else -5
@@ -1546,6 +1762,15 @@ def register(app, cfg):
                             f"<b>{_esc(title)}</b>", _main_markup())
                 _post_action_refresh(bot, chat_id, delay=1)
 
+            elif data == "win_restore":
+                title = await asyncio.to_thread(
+                    window_control.restore_foreground)
+                tasks.log(f"Window restore: {title}")
+                await _show(bot, chat_id,
+                            f"🗗 Restored <b>{_esc(title)}</b>",
+                            _main_markup())
+                _post_action_refresh(bot, chat_id, delay=1)
+
             elif data == "win_close_ask":
                 front = window_control.foreground_title()
                 await _show(bot, chat_id,
@@ -1593,6 +1818,30 @@ def register(app, cfg):
                 await _show(bot, chat_id,
                             "🖥 <b>System</b> — pick an option:",
                             menus.system_menu())
+
+            elif data == "live_status":
+                cpu, ram_used, ram_total, ram_pct = \
+                    await asyncio.to_thread(system_info.live_status)
+                info = await asyncio.to_thread(
+                    window_control.foreground_info)
+                state = _cards.get(chat_id) or {}
+                live_txt = ("paused (auto-off)" if state.get("live_auto_off")
+                            else "ON" if _live_on() else "OFF")
+                last = _last_action["text"]
+                at = _last_action["at"]
+                await _show(
+                    bot, chat_id,
+                    "📊 <b>Live Status</b>\n"
+                    "🟢 PC online · BulletRemote "
+                    f"v{updater.current_version()}\n"
+                    f"🔴 Live: <b>{live_txt}</b> (5s refresh, "
+                    "10 min auto-off)\n"
+                    f"🪟 Active: <b>{_esc(info['title'] or '—')}</b>\n"
+                    f"⚙️ CPU <b>{cpu:.0f}%</b> · RAM "
+                    f"<b>{ram_used}/{ram_total} GB</b> ({ram_pct:.0f}%)\n"
+                    f"👆 Last action: <b>{_esc(last)}</b>"
+                    + (f" · {at:%I:%M:%S %p}" if at else ""),
+                    menus.live_status_menu())
 
             elif data == "status":
                 text = await asyncio.to_thread(system_info.system_status)
@@ -2124,6 +2373,7 @@ def register(app, cfg):
             return
         _delete_user_msg(context.bot, update)
         chat_id = update.effective_chat.id
+        _touch_live(chat_id)
         mode = context.user_data.pop("awaiting", None)
         text = (update.message.text or "").strip()
         if mode == "url" and text:
@@ -2177,11 +2427,16 @@ def register(app, cfg):
               and (_cards.get(chat_id) or {}).get("scan")):
             # Smart Scan: typing a marker number taps that spot (v3.0).
             number = int(text)
-            total = len(smart_scan.cached())
+            _st = _cards.get(chat_id) or {}
+            region = _st.get("scan_region")
+            region_map = _st.get("region_map") or []
+            total = len(region_map) if region else len(smart_scan.cached())
             if 1 <= number <= total:
                 try:
-                    await _scan_tap(context.bot, chat_id, context,
-                                    number - 1)
+                    await _scan_tap(
+                        context.bot, chat_id, context,
+                        region_map[number - 1] if region else number - 1,
+                        region=region)
                 except Exception as e:
                     await _show(context.bot, chat_id,
                                 f"❌ Tap #{number} failed: {_esc(e)}\n"

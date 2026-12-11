@@ -199,6 +199,60 @@ def badge_position(el, hw, r, img_w, img_h, is_desktop=False):
     return x, y
 
 
+REGION_VIEWS = ("tl", "tr", "bl", "br", "top", "bottom", "center")
+REGION_LABELS = {"tl": "↖️ Top-Left", "tr": "↗️ Top-Right",
+                 "bl": "↙️ Bottom-Left", "br": "↘️ Bottom-Right",
+                 "top": "⬆️ Top Half", "bottom": "⬇️ Bottom Half",
+                 "center": "🎯 Center"}
+
+
+def region_rect(name, width, height):
+    """Screen rect for a Region Scan choice (pure, unit-tested)."""
+    w, h = int(width), int(height)
+    boxes = {
+        "tl": (0, 0, w // 2, h // 2), "tr": (w // 2, 0, w, h // 2),
+        "bl": (0, h // 2, w // 2, h), "br": (w // 2, h // 2, w, h),
+        "top": (0, 0, w, h // 2), "bottom": (0, h // 2, w, h),
+        "center": (w // 4, h // 4, 3 * w // 4, 3 * h // 4),
+    }
+    return boxes.get(name, (0, 0, w, h))
+
+
+def region_to_screen(point, rect):
+    """Map a point in region-crop coords back to real screen coords."""
+    return (int(point[0] + rect[0]), int(point[1] + rect[1]))
+
+
+def screen_to_region(point, rect):
+    """Map a real screen point into region-crop coords."""
+    return (int(point[0] - rect[0]), int(point[1] - rect[1]))
+
+
+def capture_region_scan_frame(markers, rect, max_width=1600, quality=88):
+    """Zoomed crop of one screen region with numbered markers.
+
+    markers use REAL screen coordinates; they are shifted into crop
+    coordinates here, so a tap on marker N still clicks the real
+    element centre (handlers keep the global scan index).
+    """
+    shifted = []
+    for number, mrect, is_field, *rest in markers:
+        shifted.append((number,
+                        (mrect[0] - rect[0], mrect[1] - rect[1],
+                         mrect[2] - rect[0], mrect[3] - rect[1]),
+                        is_field, bool(rest[0]) if rest else False))
+    full = _grab_rgb()
+    crop = full.crop(tuple(int(v) for v in rect))
+    # Reuse badge drawing on the crop by temporarily swapping grab.
+    global _grab_rgb_orig
+    orig = _grab_rgb
+    try:
+        globals()["_grab_rgb"] = lambda: crop.copy()
+        return capture_scan_frame(shifted, max_width, quality)
+    finally:
+        globals()["_grab_rgb"] = orig
+
+
 def capture_scan_frame(markers, max_width=1600, quality=88):
     """Full-screen JPEG with numbered Smart Scan markers (v4.4).
 

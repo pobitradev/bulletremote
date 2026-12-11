@@ -1,4 +1,8 @@
-# BulletRemote v4.4 — Telegram দিয়ে PC Control
+# BulletRemote v4.5 — Telegram দিয়ে PC Control
+- **⏸️ Live auto-off (v4.5)** — Live refresh এখন **৫ সেকেন্ডে একবার**; একটানা **১০ মিনিট** কোনো button না চাপলে Live নিজে থেমে যাবে (Telegram rate limit বাঁচাতে), উপরে warning + **▶️ Resume Live** button আসবে। যেকোনো button/text চাপলেই ১০ মিনিটের timer আবার শুরু
+- **🔎 Region Scan (v4.5)** — main card-এই button: screen-এর Top-Left/Top-Right/Bottom-Left/Bottom-Right/Top/Center/Bottom অংশ zoom করে নম্বরসহ দেখাবে, নম্বর চাপলে/typed করলে আসল জায়গাতেই click হবে; scan অবস্থায় live refresh-ও চলবে
+- **🪟 Window Restore + 📊 Live Status (v4.5)** — Windows menu-তে আলাদা Restore button; More → Live Status-এ PC online, active window, CPU/RAM, last action
+- **↕️ Timed Scroll + 🖱️ Mouse preset (v4.5)** — More → Scroll-এ 3/5/10 সেকেন্ড auto-scroll (Stop buttonসহ) আর Page Up/Down; Mouse Settings-এ Fine/Normal/Fast preset এক tap-এ
 - **🎯 Desktop grid scan (v4.0)** — Desktop-এ শুধু grid-এর ঘর অনুযায়ী নম্বর: এক ঘরে একটাই marker, column ধরে উপর থেকে নিচে, duplicate আসার পথই বন্ধ; badge icon-এর উপরের কোণায়, নাম দেখা যাবে
 - **🗜️ Compact menu (v3.9)** — সব keyboard সর্বোচ্চ ~৫ row, PC screen বড় দেখা যাবে; Mouse Pad শুধু দিক+Click+Double/Right/Drag, step/speed/scroll/zone Mouse Settings-এ; D-Pad-এর media/volume More Keys-এ; Apps/Windows/নামের list page আকারে
 - **🎯 এক icon = এক নম্বর (v3.9)** — duplicate marker বাদ, নম্বর badge সরাসরি icon-এর উপরের কোণায়, নিচের নাম পরিষ্কার দেখা যাবে
