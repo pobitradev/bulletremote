@@ -127,7 +127,8 @@ def _mouse_speed(cfg):
 def _mouse_menu(context):
     return menus.mouse_menu(
         step=_mouse_step(_cfg or {}), speed=_mouse_speed(_cfg or {}),
-        dragging=bool(context.user_data.get("mouse_dragging")))
+        dragging=bool(context.user_data.get("mouse_dragging")),
+        live_on=_live_on())
 
 
 def _mouse_settings_menu(context):
@@ -309,7 +310,7 @@ def _region_caption_markup(elements, region, rect, note=None):
                "🟡 tap · 🔵 text field (tap, then type)")
     if note:
         caption = note + "\n" + caption
-    markup = menus.region_scan_menu(region=region)
+    markup = menus.region_scan_menu(region=region, live_on=_live_on())
     return caption[:1024], markup, found
 
 
@@ -333,7 +334,7 @@ def _scan_caption_markup(elements, title, page=0, note=None,
                "(tap, then type)")
     if note:
         caption = note + "\n" + caption
-    return caption[:1024], menus.scan_menu(double_next=double_next), 0
+    return caption[:1024], menus.scan_menu(double_next=double_next, live_on=_live_on()), 0
 
 
 async def _refresh_scan_live(bot, chat_id):
@@ -929,7 +930,7 @@ def register(app, cfg):
                 await _show(bot, chat_id,
                             "🔎 <b>Region Scan</b>\nNothing tappable "
                             "in that region. Try another region or "
-                            "Full Smart Scan.", menus.region_menu())
+                            "Full Smart Scan.", menus.region_menu(live_on=_live_on()))
                 return
             markers = [(num, it["rect"], it["is_field"],
                         bool(it.get("desktop")))
@@ -1038,7 +1039,7 @@ def register(app, cfg):
                 "be typed into that field (or send <b>ctrl+v</b> "
                 "to paste). Then tap the big "
                 "✅ Search / Enter button to submit.",
-                menus.type_menu(in_scan=True, region=region),
+                menus.type_menu(in_scan=True, region=region, live_on=_live_on()),
                 mode="scan_type")
             _post_action_refresh(bot, chat_id, delay=1)
         else:
@@ -1091,7 +1092,8 @@ def register(app, cfg):
         # (v4.7) - they must NOT kick him out of Scan mode.
         _scan_safe = ("smart_scan", "type_text", "type_mode_enter",
                       "type_mode_plain", "shortcuts", "shortcut_type",
-                      "enter_ok")
+                      "enter_ok", "refresh", "ss", "live_toggle",
+                      "start_live", "stop_live", "resume_live")
         if (not data.startswith(("scan", "region", "shortcuts_page:",
                                  "hotkey:", "key:"))
                 and data not in _scan_safe):
@@ -1108,14 +1110,29 @@ def register(app, cfg):
                 await _show(bot, chat_id, _main_caption(cfg), _main_markup())
 
             elif data in ("refresh", "ss"):
-                # 📸 SS: fresh screenshot on demand. Does NOT change
-                # the Live on/off setting.
+                # 🔄 Refresh (v4.8, top row everywhere): instantly
+                # show the CURRENT PC state WITHOUT leaving the
+                # current mode - in Scan it re-scans (markers stay
+                # correct, D-Pad/type/shortcuts keyboards stay),
+                # elsewhere it force-refreshes the photo in place.
+                # Does NOT change the Live on/off setting.
                 state = _cards.get(chat_id)
                 if state and state.get("scan"):
-                    state["scan"] = False
-                await _show(bot, chat_id, _main_caption(cfg),
-                            _main_markup())
-                await _edit_card_photo(bot, chat_id, force=True)
+                    state["retry_until"] = 0
+                    ok = await _refresh_scan_live(bot, chat_id)
+                    if not ok and not state.get("scan_busy"):
+                        await _show_scan(
+                            bot, chat_id, context, page=0,
+                            region=state.get("scan_region"))
+                elif state:
+                    if state.get("main_view"):
+                        await _show(bot, chat_id, _main_caption(cfg),
+                                    _main_markup())
+                    await _edit_card_photo(bot, chat_id, force=True)
+                else:
+                    await _show(bot, chat_id, _main_caption(cfg),
+                                _main_markup())
+                    await _edit_card_photo(bot, chat_id, force=True)
 
             elif data in ("live_toggle", "start_live", "stop_live"):
                 # 🔴/⚪ Live on/off (v3.0). OFF = screenshot-only mode:
@@ -1139,9 +1156,35 @@ def register(app, cfg):
                         state["task"].cancel()
                         state["task"] = None
                 tasks.log(f"Live {'ON' if _live_on() else 'OFF'}")
-                await _show(bot, chat_id, _main_caption(cfg),
-                            _main_markup())
-                await _edit_card_photo(bot, chat_id, force=True)
+                # v4.8: toggling Live from the top row must not
+                # kick him out of Scan/D-Pad/Mouse mode.
+                _st = _cards.get(chat_id) or {}
+                if _st.get("scan") and _st.get("mode") == "scan_dpad":
+                    await _show(
+                        bot, chat_id, _st.get("caption") or "🎮 D-Pad",
+                        menus.scan_dpad_menu(
+                            region=_st.get("scan_region"),
+                            live_on=_live_on()), mode="scan_dpad")
+                    await _refresh_scan_live(bot, chat_id)
+                elif _st.get("scan"):
+                    await _show_scan(
+                        bot, chat_id, context, page=0, rescan=False,
+                        region=_st.get("scan_region"))
+                elif _st.get("mode") == "mouse":
+                    await _show(bot, chat_id,
+                                _st.get("caption") or "🖱️ Mouse",
+                                _mouse_menu(context), mode="mouse")
+                    await _edit_card_photo(bot, chat_id, force=True)
+                elif _st.get("mode") == "keys":
+                    await _show(bot, chat_id,
+                                _st.get("caption") or "🎮 D-Pad",
+                                menus.keys_menu(live_on=_live_on()),
+                                mode="keys")
+                    await _edit_card_photo(bot, chat_id, force=True)
+                else:
+                    await _show(bot, chat_id, _main_caption(cfg),
+                                _main_markup())
+                    await _edit_card_photo(bot, chat_id, force=True)
 
             # ---------------- v2.3: Enter / Zoom / More / This App ----
             elif data == "enter_ok":
@@ -1177,7 +1220,7 @@ def register(app, cfg):
                             "screen is above 👆 Pick a part of it; "
                             "it zooms in with numbers, typing a "
                             "number clicks the real spot:",
-                            menus.region_menu(),
+                            menus.region_menu(live_on=_live_on()),
                             mode="region_choose"
                             if _st.get("scan") else None)
 
@@ -1189,7 +1232,7 @@ def register(app, cfg):
                     bot, chat_id, context, page=0, region=None,
                     note="🖥️ <b>Full screen</b> — now pick the next "
                          "region below 👇 (or type a number here)",
-                    markup_override=menus.region_menu(),
+                    markup_override=menus.region_menu(live_on=_live_on()),
                     mode_override="region_choose")
 
             elif data.startswith("region_scan:"):
@@ -1239,7 +1282,8 @@ def register(app, cfg):
                     "Live screen keeps refreshing; D-Pad stays. "
                     "🎯 Smart Scan below returns to scan controls.",
                     menus.scan_dpad_menu(
-                        region=(state or {}).get("scan_region")),
+                        region=(state or {}).get("scan_region"),
+                        live_on=_live_on()),
                     mode="scan_dpad")
 
             elif data.startswith("scan_key:"):
@@ -1317,14 +1361,14 @@ def register(app, cfg):
                 await _show(bot, chat_id,
                             "⌨️ Send your text now — I will type it and "
                             "press <b>Enter</b> for you ✅",
-                            menus.type_menu())
+                            menus.type_menu(live_on=_live_on()))
 
             elif data == "type_mode_plain":
                 context.user_data["awaiting"] = "type"
                 await _show(bot, chat_id,
                             "⌨️ Send your text now — typed only, no Enter. "
                             "Tap ✅ Search / Enter when ready.",
-                            menus.type_menu())
+                            menus.type_menu(live_on=_live_on()))
 
             # ---------------- Apps (one tap open, v3.0 scan) ----------------
             elif data in ("apps", "apps_refresh") or \
@@ -1573,13 +1617,14 @@ def register(app, cfg):
                             "Enter button to submit.",
                             menus.type_menu(
                                 in_scan=_in_scan,
-                                region=_st.get("scan_region")),
+                                region=_st.get("scan_region"),
+                                live_on=_live_on()),
                             mode="scan_type" if _in_scan else None)
 
             elif data == "keys":
                 await _show(bot, chat_id,
                             "🎮 <b>D-Pad</b> — navigate like a controller:",
-                            menus.keys_menu(), mode="keys")
+                            menus.keys_menu(live_on=_live_on()), mode="keys")
 
             elif data == "keys_more":
                 await _show(bot, chat_id,
@@ -1600,7 +1645,7 @@ def register(app, cfg):
                     "most used first. Tap one, it presses on the "
                     "PC 👆\nOr just <b>type it</b>: send "
                     "<b>ctrl+v</b> / <b>alt+tab</b> / <b>win+d</b>.",
-                    menus.shortcuts_menu(page, in_scan=_in_scan),
+                    menus.shortcuts_menu(page, in_scan=_in_scan, live_on=_live_on()),
                     mode="scan_shortcuts" if _in_scan else None)
 
             elif data == "shortcut_type":
@@ -1615,7 +1660,7 @@ def register(app, cfg):
                     "<b>alt+tab</b> switch app · <b>win+d</b> "
                     "desktop · <b>win+e</b> Explorer\n"
                     "Modifiers: ctrl / alt / shift / win + one key.",
-                    menus.shortcuts_menu(0, in_scan=_in_scan),
+                    menus.shortcuts_menu(0, in_scan=_in_scan, live_on=_live_on()),
                     mode="scan_shortcuts" if _in_scan else None)
 
             elif data.startswith("key:"):
@@ -2270,7 +2315,7 @@ def register(app, cfg):
             tasks.log(f"Context action: {action}")
             if action == "e_newfolder":
                 context.user_data["awaiting"] = "type_enter"
-                await done(note, menus.type_menu())
+                await done(note, menus.type_menu(live_on=_live_on()))
             else:
                 await done(note, markup())
             return
@@ -2287,13 +2332,13 @@ def register(app, cfg):
                 "e_addr": "📍 Explorer address ready. Send a folder "
                           "path — typed + Enter ✅",
             }
-            await done(notes[action], menus.type_menu())
+            await done(notes[action], menus.type_menu(live_on=_live_on()))
             return
         if action == "e_rename":
             await asyncio.to_thread(input_control.press_key, "f2")
             context.user_data["awaiting"] = "type_enter"
             await done("✏️ Renaming — send the new name, typed + "
-                       "Enter ✅", menus.type_menu())
+                       "Enter ✅", menus.type_menu(live_on=_live_on()))
             return
         if action == "e_delete_ask":
             await _show(bot, chat_id,
@@ -2337,7 +2382,7 @@ def register(app, cfg):
                         "Send a site name or search now "
                         "(e.g. <b>youtube.com</b>) — I will type it and "
                         "press Enter.",
-                        menus.type_menu())
+                        menus.type_menu(live_on=_live_on()))
             _post_action_refresh(bot, chat_id, delay=1)
             return
 
@@ -2539,9 +2584,11 @@ def register(app, cfg):
                     "Type a scan number, another shortcut "
                     "(ctrl+v), or use the controls below.",
                     menus.region_scan_menu(
-                        region=_st.get("scan_region"))
+                        region=_st.get("scan_region"),
+                        live_on=_live_on())
                     if _st.get("scan_region") else menus.scan_menu(
-                        double_next=bool(_st.get("double_next"))),
+                        double_next=bool(_st.get("double_next")),
+                        live_on=_live_on()),
                     mode="scan")
             else:
                 await _show(context.bot, chat_id,
@@ -2556,7 +2603,8 @@ def register(app, cfg):
                 "know. Use ctrl / alt / shift / win + one key, "
                 "e.g. <b>ctrl+v</b>, <b>alt+tab</b>, <b>win+d</b>.",
                 menus.shortcuts_menu(
-                    0, in_scan=bool(_st.get("scan"))),
+                    0, in_scan=bool(_st.get("scan")),
+                    live_on=_live_on()),
                 mode="scan_shortcuts" if _st.get("scan") else None)
         elif mode == "url" and text:
             url = text if text.startswith(("http://", "https://")) \
@@ -2603,7 +2651,8 @@ def register(app, cfg):
                             "Tap ✅ Search / Enter to submit, or type more.",
                             menus.type_done_menu(
                                 in_scan=bool(_st.get("scan")),
-                                region=_st.get("scan_region")),
+                                region=_st.get("scan_region"),
+                                live_on=_live_on()),
                             mode="scan_type" if _st.get("scan") else None)
             except Exception as e:
                 await _show(context.bot, chat_id,
@@ -2634,10 +2683,12 @@ def register(app, cfg):
                             f"scan (spots are 1–{total}).\n"
                             "Look at the screenshot and type a number "
                             "you see, or tap 🎯 Smart Scan to re-scan.",
-                            menus.region_scan_menu(region=region)
+                            menus.region_scan_menu(
+                                region=region, live_on=_live_on())
                             if region else menus.scan_menu(
                                 double_next=bool(
-                                    _st.get("double_next"))),
+                                    _st.get("double_next")),
+                                live_on=_live_on()),
                             mode="scan")
         else:
             if chat_id not in _cards:

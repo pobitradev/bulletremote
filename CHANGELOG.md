@@ -1,5 +1,10 @@
 # BulletRemote Changelog
 
+## v4.8
+- Live ON/OFF + Refresh button at the very top everywhere
+- Refresh instantly shows current PC state without leaving Scan/D-Pad/Mouse mode
+- Toggling Live keeps you in your current mode
+
 ## v4.7
 - Final UX: Scan mode + Mouse mode separate, clean main card
 - No number buttons in scan - type the number you see

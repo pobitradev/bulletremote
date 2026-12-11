@@ -16,6 +16,15 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 B = InlineKeyboardButton
 
 
+def _live_row(live_on=True):
+    """v4.8 (Pobitra): Live ON/OFF + Refresh at the VERY TOP of
+    every main control keyboard, so he can always see/toggle the
+    live screen and instantly refresh to the current PC state."""
+    return [B("🔴 Live ON" if live_on else "⚪ Live OFF",
+              callback_data="live_toggle"),
+            B("🔄 Refresh", callback_data="refresh")]
+
+
 def _back():
     return [B("⬅️ Back", callback_data="menu")]
 
@@ -43,19 +52,16 @@ def main_card(live_on=True, update_version=None, resume=False):
     """Simple main card: few buttons only, so the PC screen photo
     shows BIG. Everything else lives in More. Update button still
     sits FIRST when an update is known."""
-    live_btn = (B("🔴 Live ON", callback_data="live_toggle")
-                if live_on else
-                B("⚪ Live OFF", callback_data="live_toggle"))
-    rows = []
+    # v4.8: Live + Refresh first row, always. Resume/Update below.
+    rows = [_live_row(live_on)]
     if resume:
         rows.append([B("▶️ Resume Live", callback_data="resume_live")])
-    if update_version and not resume:
+    elif update_version:
         rows.append([B(f"🆕 Update to v{update_version}",
                        callback_data="update")])
     rows += [
         [B("🎯 Smart Scan", callback_data="smart_scan"),
          B("🔎 Region Scan", callback_data="region_menu")],
-        [live_btn, B("📸 Screenshot", callback_data="ss")],
         [B("⌨️ Type", callback_data="type_text"),
          B("🖱️ Mouse", callback_data="mouse")],
         [B("⚡ Shortcuts", callback_data="shortcuts"),
@@ -91,16 +97,17 @@ SHORTCUTS = [
 SHORTCUTS_PAGE_SIZE = 10
 
 
-def shortcuts_menu(page=0, in_scan=False):
+def shortcuts_menu(page=0, in_scan=False, live_on=True):
     """Preset shortcuts + typed-command entry (v4.7).
 
     In Scan mode the persistent scan controls stay at the bottom
     (page shrinks to 9 so the keyboard stays <=5 rows)."""
-    size = 9 if in_scan else SHORTCUTS_PAGE_SIZE
+    size = 6 if in_scan else 9
     pages = max(1, (len(SHORTCUTS) + size - 1) // size)
     page = _clamp_page(page, pages)
     items = SHORTCUTS[page * size:(page + 1) * size]
-    rows = _rows([B(label, callback_data=cb) for label, cb in items], 3)
+    rows = [_live_row(live_on)] + _rows(
+        [B(label, callback_data=cb) for label, cb in items], 3)
     rows.append(_page_nav(page, pages, "shortcuts_page")
                 + [B("⌨️ Type: ctrl+v", callback_data="shortcut_type")])
     if in_scan:
@@ -120,18 +127,19 @@ def _scan_controls_row(region=None):
 
 
 def more_menu(live_on=True):
-    """Everything secondary, 3 compact columns (v3.9)."""
+    """Everything secondary; Live+Refresh on top (v4.8)."""
     return InlineKeyboardMarkup([
+        _live_row(live_on),
         [B("🚀 Apps", callback_data="apps"),
          B("🌐 Browser", callback_data="browser"),
-         B("📱 This App", callback_data="this_app")],
-        [B("🎮 D-Pad", callback_data="keys"),
-         B("🪟 Windows", callback_data="windows"),
-         B("🔍 Zoom", callback_data="zoom_menu")],
-        [B("🧭 Navigate", callback_data="navigate"),
-         B("↕️ Scroll", callback_data="scroll_menu"),
-         B("📊 Live Status", callback_data="live_status")],
-        [B("🐍 Scripts", callback_data="scripts"),
+         B("📱 This App", callback_data="this_app"),
+         B("🎮 D-Pad", callback_data="keys")],
+        [B("🪟 Windows", callback_data="windows"),
+         B("🔍 Zoom", callback_data="zoom_menu"),
+         B("🧭 Navigate", callback_data="navigate"),
+         B("↕️ Scroll", callback_data="scroll_menu")],
+        [B("📊 Status", callback_data="live_status"),
+         B("🐍 Scripts", callback_data="scripts"),
          B("🖥️ System", callback_data="system"),
          B("🔌 Power", callback_data="power")],
         [B("🔧 Settings", callback_data="settings"),
@@ -152,10 +160,11 @@ def zoom_menu(current="full"):
     return InlineKeyboardMarkup(_rows(btns, 3) + [_back()])
 
 
-def type_menu(in_scan=False, region=None):
+def type_menu(in_scan=False, region=None, live_on=True):
     """Shown while waiting for typed text - big Enter always available.
     In Scan mode the persistent scan controls stay (v4.7)."""
     rows = [
+        _live_row(live_on),
         [B("✅ Search / Enter", callback_data="enter_ok")],
         [B("⌨️ Send text + Enter", callback_data="type_mode_enter"),
          B("⌨️ Send text only", callback_data="type_mode_plain")],
@@ -164,8 +173,9 @@ def type_menu(in_scan=False, region=None):
     return InlineKeyboardMarkup(rows)
 
 
-def type_done_menu(in_scan=False, region=None):
+def type_done_menu(in_scan=False, region=None, live_on=True):
     rows = [
+        _live_row(live_on),
         [B("✅ Search / Enter", callback_data="enter_ok")],
         [B("⌨️ Type more", callback_data="type_text"),
          B("📱 This App", callback_data="this_app")],
@@ -243,7 +253,7 @@ def generic_app_menu():
 def stopped_card():
     return InlineKeyboardMarkup([
         [B("🔴 Start Live", callback_data="live_toggle"),
-         B("📸 SS Screenshot", callback_data="ss")],
+         B("🔄 Refresh", callback_data="refresh")],
         [B("🔧 Settings", callback_data="settings"),
          B("⬆️ Update", callback_data="update")],
     ])
@@ -339,20 +349,20 @@ def browser_menu():
     ])
 
 
-def keys_menu():
-    """Compact D-pad (v3.9): pad + essentials; media/volume/Ctrl
-    combos live on the More Keys sub-page."""
-    E = B("·", callback_data="noop")
+def keys_menu(live_on=True):
+    """Compact D-pad; Live+Refresh on top (v4.8). Media/volume/
+    Ctrl combos live on the More Keys sub-page."""
     return InlineKeyboardMarkup([
-        [E, B("⬆️", callback_data="key:up"), E],
+        _live_row(live_on),
         [B("⬅️", callback_data="key:left"),
-         B("⏎ Enter", callback_data="key:enter"),
+         B("⬆️", callback_data="key:up"),
          B("➡️", callback_data="key:right")],
-        [E, B("⬇️", callback_data="key:down"), E],
         [B("Esc", callback_data="key:esc"),
-         B("Tab", callback_data="key:tab"),
-         B("Space", callback_data="key:space"),
-         B("⌫ Back", callback_data="key:backspace")],
+         B("⏎ Enter", callback_data="key:enter"),
+         B("Tab", callback_data="key:tab")],
+        [B("⌫ Back", callback_data="key:backspace"),
+         B("⬇️", callback_data="key:down"),
+         B("Space", callback_data="key:space")],
         [B("➕ More Keys", callback_data="keys_more")] + _back(),
     ])
 
@@ -384,7 +394,7 @@ MOUSE_STEP_LABELS = {5: "Fine 5", 15: "Small 15", 40: "Med 40",
 MOUSE_SPEEDS = ("slow", "normal", "fast")
 
 
-def mouse_menu(step=40, speed="normal", dragging=False):
+def mouse_menu(step=40, speed="normal", dragging=False, live_on=True):
     """Compact gesture mouse pad (v3.9).
 
     3x3 direction pad + Click, one Double/Right/Drag row, then
@@ -397,6 +407,7 @@ def mouse_menu(step=40, speed="normal", dragging=False):
     d = step
     diag = max(1, int(step * 0.72))
     rows = [
+        _live_row(live_on),
         [B("↖️", callback_data=f"nudge:{-diag}:{-diag}"),
          B("⬆️", callback_data=f"nudge:0:{-d}"),
          B("↗️", callback_data=f"nudge:{diag}:{-diag}")],
@@ -408,10 +419,9 @@ def mouse_menu(step=40, speed="normal", dragging=False):
          B("↘️", callback_data=f"nudge:{diag}:{diag}")],
         [B("🖱️🖱️ Double", callback_data="click:double"),
          B("🖱️ Right", callback_data="click:right"),
-         B("🔓 Release" if dragging else "🔒 Drag Lock",
-           callback_data="mdrag")],
-        [B("⚙️ Mouse Settings", callback_data="mouse_settings")]
-        + _back(),
+         B("🔓 Release" if dragging else "🔒 Drag",
+           callback_data="mdrag"),
+         B("⚙️ Settings", callback_data="mouse_settings")] + _back(),
     ]
     return InlineKeyboardMarkup(rows)
 
@@ -482,20 +492,17 @@ def power_menu():
 
 
 def settings_menu(interval, auto_clean=True, live_on=True):
-    """Compact (v3.9): grouped into 5 rows."""
+    """Live+Refresh on top (v4.8), grouped into 5 rows."""
     return InlineKeyboardMarkup([
+        _live_row(live_on),
         [B(f"💓 Heartbeat {interval}s", callback_data="interval_menu"),
-         B("🔍 Zoom", callback_data="zoom_menu"),
-         B("🔴 Live ON" if live_on else "⚪ Live OFF",
-           callback_data="live_toggle")],
-        [B("📸 Screenshot", callback_data="ss"),
-         B("📦 Fix Packages", callback_data="fix_packages")],
-        [B("⬆️ Update Check", callback_data="update"),
-         B("🧹 Clean Chat", callback_data="clean_chat")],
-        [B(f"🧼 Auto-clean: {'ON' if auto_clean else 'OFF'}",
-           callback_data="auto_clean_toggle"),
-         B("🛑 Stop Agent", callback_data="stop_agent")],
-        _back(),
+         B("🔍 Zoom", callback_data="zoom_menu")],
+        [B("📦 Fix Packages", callback_data="fix_packages"),
+         B("⬆️ Update Check", callback_data="update")],
+        [B("🧹 Clean Chat", callback_data="clean_chat"),
+         B(f"🧼 Auto-clean: {'ON' if auto_clean else 'OFF'}",
+           callback_data="auto_clean_toggle")],
+        [B("🛑 Stop Agent", callback_data="stop_agent")] + _back(),
     ])
 
 
@@ -634,7 +641,7 @@ def navigate_menu():
     ])
 
 
-def scan_menu(items=None, page=0, pages=1, double_next=False):
+def scan_menu(items=None, page=0, pages=1, double_next=False, live_on=True):
     """Scan mode controls (v4.7, Pobitra's final UX).
 
     NO number buttons: he reads the number on the screenshot and
@@ -642,6 +649,7 @@ def scan_menu(items=None, page=0, pages=1, double_next=False):
     Region Scan, D-Pad, Type, Shortcuts - so the screen photo
     stays big and clean. (items/page kept for old callers.)"""
     return InlineKeyboardMarkup([
+        _live_row(live_on),
         _scan_controls_row(),
         [B("⚡ Shortcuts", callback_data="shortcuts"),
          B("🖱️🖱️ Double: " + ("ON" if double_next else "off"),
@@ -650,19 +658,19 @@ def scan_menu(items=None, page=0, pages=1, double_next=False):
     ])
 
 
-def scan_dpad_menu(region=None):
-    """D-pad INSIDE Scan mode (v4.7): pad + persistent controls,
+def scan_dpad_menu(region=None, live_on=True):
+    """D-pad INSIDE Scan mode; Live+Refresh on top (v4.8),
     5 rows. Live refresh never swaps this keyboard away."""
-    E = B("·", callback_data="noop")
     return InlineKeyboardMarkup([
-        [E, B("⬆️ Up", callback_data="scan_key:up"), E],
+        _live_row(live_on),
         [B("⬅️ Left", callback_data="scan_key:left"),
-         B("⏎ OK", callback_data="scan_key:enter"),
+         B("⬆️ Up", callback_data="scan_key:up"),
          B("➡️ Right", callback_data="scan_key:right")],
-        [E, B("⬇️ Down", callback_data="scan_key:down"), E],
         [B("Esc", callback_data="scan_key:esc"),
-         B("Tab", callback_data="scan_key:tab"),
-         B("⌫ Back", callback_data="scan_key:backspace"),
+         B("⏎ OK", callback_data="scan_key:enter"),
+         B("Tab", callback_data="scan_key:tab")],
+        [B("⌫ Back", callback_data="scan_key:backspace"),
+         B("⬇️ Down", callback_data="scan_key:down"),
          B("⚡ Shortcuts", callback_data="shortcuts")],
         _scan_controls_row(region),
     ])
@@ -677,10 +685,11 @@ def scan_fail_menu():
     ])
 
 
-def region_menu():
+def region_menu(live_on=True):
     """Region choices. Shown over the FULL numbered scan (v4.7)
     so he can see the whole screen before picking a region."""
     return InlineKeyboardMarkup([
+        _live_row(live_on),
         [B("↖️ Top-Left", callback_data="region_scan:tl"),
          B("↗️ Top-Right", callback_data="region_scan:tr")],
         [B("↙️ Bottom-Left", callback_data="region_scan:bl"),
@@ -692,11 +701,12 @@ def region_menu():
     ])
 
 
-def region_scan_menu(items=None, region=None, double_next=False):
+def region_scan_menu(items=None, region=None, double_next=False, live_on=True):
     """Region Scan controls (v4.7): no number buttons, type the
     number. 🔎 Region Scan again first shows the FULL numbered
     screen so another region can be chosen by sight."""
     return InlineKeyboardMarkup([
+        _live_row(live_on),
         _scan_controls_row(region),
         [B("⚡ Shortcuts", callback_data="shortcuts"),
          B("🖱️🖱️ Double: " + ("ON" if double_next else "off"),

@@ -112,7 +112,7 @@ You are always in control of the agent. Nothing runs that you cannot see or stop
 - Desktop icon number tap double-clicks; Double toggle for Explorer files.
 - D-Pad/mouse/keys keyboard preserved during live refresh.
 
-## v4.7
+## v4.8
 - Final UX: two modes - Scan mode and Mouse mode (separate, no scan options in Mouse).
 - Scan mode has NO number buttons: read the number on the screenshot and type it.
 - Persistent bottom controls in Scan mode: Smart Scan, Region Scan, D-Pad, Type, Shortcuts.
