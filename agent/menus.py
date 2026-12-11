@@ -310,10 +310,20 @@ def settings_menu(interval):
     return InlineKeyboardMarkup([
         [B(f"⏱ Live refresh: {interval}s", callback_data="interval_menu"),
          B("🔍 Zoom view", callback_data="zoom_menu")],
+        [B("📦 Fix / Install Packages", callback_data="fix_packages")],
         [B("⬆️ Update Check", callback_data="update"),
          B("🧹 Clean Chat", callback_data="clean_chat")],
         [B("🛑 Stop Agent", callback_data="stop_agent")],
         _back(),
+    ])
+
+
+def deps_retry_menu(retry_callback="fix_packages", back="menu"):
+    """Shown when a package install failed: retry the same action."""
+    return InlineKeyboardMarkup([
+        [B("🔄 Retry install", callback_data=retry_callback)],
+        [B("📦 Fix / Install Packages", callback_data="fix_packages")],
+        [B("⬅️ Back", callback_data=back)],
     ])
 
 

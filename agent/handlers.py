@@ -253,11 +253,17 @@ def _progress_bar(pct):
     return "▓" * filled + "░" * (10 - filled)
 
 
-async def ensure_deps(bot, chat_id, announce=True):
-    """Install missing packages in background; report to Telegram."""
-    missing = await asyncio.to_thread(deps.missing_packages)
+async def ensure_deps(bot, chat_id, announce=True, only=None):
+    """Install missing packages; report progress + real reasons.
+
+    Returns (ok, result) where result is deps.install_packages()'s dict
+    (installed / failed[(name, reason, tail)] / already_ok). When
+    nothing is missing, ok=True and no message is sent.
+    """
+    missing = await asyncio.to_thread(deps.missing_packages, only)
     if not missing:
-        return True
+        return True, {"installed": [], "failed": [],
+                      "already_ok": [n for n, _ in deps.PACKAGES]}
     names = ", ".join(n for n, _ in missing)
     tasks.log(f"Auto-installing missing packages: {names}")
     msg = None
@@ -269,23 +275,67 @@ async def ensure_deps(bot, chat_id, announce=True):
                 "This happens once; controls keep working meanwhile."))
         except TelegramError:
             msg = None
-    installed, failed = await asyncio.to_thread(deps.install_missing)
+
+    loop = asyncio.get_running_loop()
+    last_edit = [0.0]
+
+    def _progress(text):
+        # Called from the install thread; edit the progress message
+        # at most every 2 seconds (Telegram rate limits).
+        if not msg:
+            return
+        now = time.monotonic()
+        if now - last_edit[0] < 2:
+            return
+        last_edit[0] = now
+
+        async def _edit():
+            try:
+                await bot.edit_message_text(
+                    text, chat_id=chat_id, message_id=msg.message_id)
+            except TelegramError:
+                pass
+        asyncio.run_coroutine_threadsafe(_edit(), loop)
+
+    result = await asyncio.to_thread(
+        deps.install_packages, only, _progress)
     await asyncio.to_thread(deps.reload_feature_modules)
-    tasks.log(f"Auto-install done: installed={installed} failed={failed}")
+    installed, failed = result["installed"], result["failed"]
+    tasks.log(f"Auto-install done: installed={installed} "
+              f"failed={[(n, r) for n, r, _ in failed]}")
+    for name, reason, tail in failed:
+        tasks.log(f"Install failed {name}: {reason} | pip tail: {tail[-400:]}")
     if msg:
         try:
             if failed:
-                text = (f"⚠️ Could not install: {', '.join(failed)}. "
-                        "Check the PC internet, then tap Update or restart "
-                        "the agent to retry.")
+                lines = [f"⚠️ Could not install {name}.\nReason: {reason}"
+                         for name, reason, _ in failed]
+                if installed:
+                    lines.append(f"✅ Installed OK: {', '.join(installed)}")
+                lines.append("Check the PC internet, then tap "
+                             "Settings → 📦 Fix / Install Packages to retry.")
+                text = "\n\n".join(lines)
             else:
-                text = (f"✅ Packages installed: {', '.join(installed)}. "
-                        "Click by Name is ready 👆")
+                text = (f"✅ Packages installed: {', '.join(installed)}.\n"
+                        "Smart Scan and Click by Name are ready 🎯👆")
             await bot.edit_message_text(text, chat_id=chat_id,
                                         message_id=msg.message_id)
         except TelegramError:
             pass
-    return not failed
+    return not failed, result
+
+
+def _deps_fail_text(feature, result):
+    """Plain-English failure caption with the real install reason."""
+    failed = (result or {}).get("failed") or []
+    if failed:
+        name, reason, _tail = failed[0]
+        return (f"⚠️ <b>{feature}</b> needs the <b>{_esc(name)}</b> "
+                f"package, and installing it failed.\n"
+                f"Reason: {_esc(reason)}\n"
+                "Check the PC internet, then tap Retry install.")
+    return (f"⚠️ <b>{feature}</b> package is still not available.\n"
+            "Tap Retry install to try again.")
 
 
 def start_dep_check(bot, chat_id):
@@ -316,9 +366,18 @@ def register(app, cfg):
         state = _cards.get(chat_id)
         if not smart_scan.HAS_PYWINAUTO:
             await _show(bot, chat_id,
-                        "🎯 <b>Smart Scan</b>\nInstalling its package "
-                        "automatically, one moment...", menus.main_card())
-            await ensure_deps(bot, chat_id)
+                        "🎯 <b>Smart Scan</b>\n📦 Installing its package "
+                        "(pywinauto) automatically - progress below, "
+                        "then the scan continues by itself...",
+                        menus.main_card())
+            ok, result = await ensure_deps(bot, chat_id, only=["pywinauto"])
+            if not ok or not smart_scan.HAS_PYWINAUTO:
+                if state:
+                    state["scan"] = False
+                await _show(bot, chat_id,
+                            "🎯 " + _deps_fail_text("Smart Scan", result),
+                            menus.deps_retry_menu("smart_scan"))
+                return
         if rescan:
             elements, title, err = await asyncio.to_thread(smart_scan.scan)
         else:
@@ -782,10 +841,19 @@ def register(app, cfg):
                 if not ui_click.HAS_PYWINAUTO:
                     await _show(bot, chat_id,
                                 "👆 <b>Click by Name</b>\n"
-                                "Installing its package automatically, "
-                                "one moment...",
+                                "📦 Installing its package (pywinauto) "
+                                "automatically - progress below, then "
+                                "the list appears by itself...",
                                 menus.mouse_menu())
-                    await ensure_deps(bot, chat_id)
+                    ok, result = await ensure_deps(
+                        bot, chat_id, only=["pywinauto"])
+                    if not ok or not ui_click.HAS_PYWINAUTO:
+                        await _show(
+                            bot, chat_id,
+                            "👆 " + _deps_fail_text("Click by Name", result),
+                            menus.deps_retry_menu("click_name", back="mouse"))
+                        _post_action_refresh(bot, chat_id, delay=1)
+                        return
                 groups, title, err = await asyncio.to_thread(
                     ui_click.list_clickable)
                 if err:
@@ -1009,12 +1077,47 @@ def register(app, cfg):
 
             # ---------------- Settings ----------------
             elif data == "settings":
+                status = await asyncio.to_thread(deps.package_status)
+                pkg_lines = " · ".join(
+                    f"{'✅' if ok else '❌'} {name}" for name, ok in status)
                 await _show(bot, chat_id,
                             f"🔧 <b>Settings</b>\n\n"
                             f"Version: <b>v{updater.current_version()}</b>\n"
                             f"Live refresh: {_interval(cfg)}s\n"
-                            f"Scripts folder: <code>{_esc(cfg.get('scripts_folder'))}</code>",
+                            f"Scripts folder: <code>{_esc(cfg.get('scripts_folder'))}</code>\n"
+                            f"Packages: {pkg_lines}",
                             menus.settings_menu(_interval(cfg)))
+
+            elif data == "fix_packages":
+                missing = await asyncio.to_thread(deps.missing_packages)
+                if not missing:
+                    await _show(bot, chat_id,
+                                "📦 <b>Packages</b>\n✅ Everything is "
+                                "installed - Smart Scan and Click by "
+                                "Name are ready 🎯👆",
+                                menus.settings_menu(_interval(cfg)))
+                else:
+                    names = ", ".join(n for n, _ in missing)
+                    await _show(bot, chat_id,
+                                f"📦 <b>Fix / Install Packages</b>\n"
+                                f"Installing: <b>{_esc(names)}</b>\n"
+                                "Progress messages below - this can "
+                                "take a minute...",
+                                menus.settings_menu(_interval(cfg)))
+                    ok, result = await ensure_deps(bot, chat_id)
+                    if ok:
+                        await _show(
+                            bot, chat_id,
+                            "📦 <b>Packages fixed</b> ✅\n"
+                            f"Installed: {_esc(', '.join(result['installed']))}\n"
+                            "Smart Scan and Click by Name are ready 🎯👆",
+                            menus.settings_menu(_interval(cfg)))
+                    else:
+                        await _show(
+                            bot, chat_id,
+                            "📦 " + _deps_fail_text("Packages", result),
+                            menus.deps_retry_menu("fix_packages",
+                                                  back="settings"))
 
             elif data == "interval_menu":
                 await _show(bot, chat_id,
