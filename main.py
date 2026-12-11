@@ -99,7 +99,7 @@ def main():
     if not cfg.get("bot_token") or not cfg.get("allowed_user_id"):
         print("bot_token / allowed_user_id missing in config.json. Delete the file and run setup again.")
         return
-    app = Application.builder().token(cfg["bot_token"]).post_init(_post_init).build()
+    app = Application.builder().token(cfg["bot_token"]).concurrent_updates(True).post_init(_post_init).build()
     app.bot_data["allowed_user_id"] = cfg["allowed_user_id"]
     handlers.register(app, cfg)
     tasks.log("Agent polling start")

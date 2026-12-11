@@ -22,12 +22,12 @@ def main_card():
         [B("🌐 Browser", callback_data="browser"),
          B("⌨️ Type Text", callback_data="type_text"),
          B("🎹 Keys", callback_data="keys")],
-        [B("🖱 Mouse", callback_data="mouse"),
-         B("🖥 System", callback_data="system"),
+        [B("🖱️ Mouse", callback_data="mouse"),
+         B("🖥️ System", callback_data="system"),
          B("🔌 Power", callback_data="power")],
         [B("🔧 Settings", callback_data="settings"),
          B("⬆️ Update", callback_data="update"),
-         B("⏹ Stop Live", callback_data="stop_live")],
+         B("⏹️ Stop Live", callback_data="stop_live")],
     ])
 
 
@@ -52,7 +52,7 @@ def apps_menu(apps):
             row = []
     if row:
         rows.append(row)
-    rows.append([B("⏹ Close an app", callback_data="apps_close")])
+    rows.append([B("⏹️ Close an app", callback_data="apps_close")])
     rows.append(_back())
     return InlineKeyboardMarkup(rows)
 
@@ -75,6 +75,7 @@ def scripts_menu(labels):
             row = []
     if row:
         rows.append(row)
+    rows.append([B("▶️ Running Scripts", callback_data="scripts_running")])
     rows.append(_back())
     return InlineKeyboardMarkup(rows)
 
@@ -99,19 +100,20 @@ def browser_menu():
 
 
 def keys_menu():
+    """Controller-style D-pad + shortcuts."""
+    E = B("·", callback_data="noop")
     return InlineKeyboardMarkup([
-        [B("⏎ Enter", callback_data="key:enter"),
-         B("⎋ Esc", callback_data="key:esc"),
-         B("⇥ Tab", callback_data="key:tab")],
-        [B("⌫ Backspace", callback_data="key:backspace"),
-         B("␣ Space", callback_data="key:space"),
-         B("⌦ Delete", callback_data="key:delete")],
-        [B("⬆️", callback_data="key:up"),
-         B("⬇️", callback_data="key:down"),
-         B("⬅️", callback_data="key:left"),
+        [E, B("⬆️", callback_data="key:up"), E],
+        [B("⬅️", callback_data="key:left"),
+         B("⏎ Enter", callback_data="key:enter"),
          B("➡️", callback_data="key:right")],
+        [E, B("⬇️", callback_data="key:down"), E],
+        [B("Esc", callback_data="key:esc"),
+         B("Tab", callback_data="key:tab"),
+         B("Space", callback_data="key:space"),
+         B("⌫ Back", callback_data="key:backspace")],
         [B("Alt+Tab", callback_data="hotkey:alt+tab"),
-         B("⊞ Win", callback_data="key:win"),
+         B("Win", callback_data="key:win"),
          B("F5 Refresh", callback_data="key:f5")],
         [B("Ctrl+C", callback_data="hotkey:ctrl+c"),
          B("Ctrl+V", callback_data="hotkey:ctrl+v"),
@@ -120,26 +122,46 @@ def keys_menu():
         [B("🔉 Vol -", callback_data="key:volumedown"),
          B("🔊 Vol +", callback_data="key:volumeup"),
          B("🔇 Mute", callback_data="key:volumemute")],
-        [B("⏮ Prev", callback_data="key:prevtrack"),
-         B("⏯ Play/Pause", callback_data="key:playpause"),
-         B("⏭ Next", callback_data="key:nexttrack")],
+        [B("⏮️ Prev", callback_data="key:prevtrack"),
+         B("▶️ Play/Pause", callback_data="key:playpause"),
+         B("⏭️ Next", callback_data="key:nexttrack")],
         _back(),
     ])
 
 
 def mouse_menu():
-    """3x3 zone pad: tap a zone to move the cursor there, then click."""
+    """3x3 zones + fine nudge pad + click-by-name."""
     rows = []
-    arrows = [["↖️", "⬆️", "↗️"], ["⬅️", "⏺", "➡️"], ["↙️", "⬇️", "↘️"]]
+    arrows = [["↖️", "⬆️", "↗️"], ["⬅️", "⏺️", "➡️"], ["↙️", "⬇️", "↘️"]]
     for r in range(3):
         rows.append([B(arrows[r][c], callback_data=f"zone:{c}{r}")
                      for c in range(3)])
-    rows.append([B("🖱 Click", callback_data="click:left"),
-                 B("🖱🖱 Double", callback_data="click:double"),
-                 B("🖱 Right", callback_data="click:right")])
+    rows.append([B("👆 Click by Name", callback_data="click_name")])
+    rows.append([B("·", callback_data="noop"),
+                 B("↑ 40", callback_data="nudge:0:-40"),
+                 B("·", callback_data="noop")])
+    rows.append([B("← 40", callback_data="nudge:-40:0"),
+                 B("🖱️ Click", callback_data="click:left"),
+                 B("40 →", callback_data="nudge:40:0")])
+    rows.append([B("·", callback_data="noop"),
+                 B("↓ 40", callback_data="nudge:0:40"),
+                 B("·", callback_data="noop")])
+    rows.append([B("🖱️🖱️ Double", callback_data="click:double"),
+                 B("🖱️ Right", callback_data="click:right")])
     rows.append([B("⬆️ Scroll Up", callback_data="scroll:up"),
                  B("⬇️ Scroll Down", callback_data="scroll:down")])
     rows.append(_back())
+    return InlineKeyboardMarkup(rows)
+
+
+def running_scripts_menu(running):
+    rows = [[B(f"⏹️ Stop: {label} ({int(secs)}s)",
+                callback_data=f"script_stop:{sid}")]
+            for sid, label, secs in running]
+    if not rows:
+        rows = [[B("(no script is running)", callback_data="scripts")]]
+    rows.append([B("🔄 Refresh list", callback_data="scripts_running")])
+    rows.append([B("⬅️ Back", callback_data="scripts")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -158,7 +180,7 @@ def power_menu():
         [B("🔒 Lock PC", callback_data="power:lock"),
          B("😴 Sleep", callback_data="power:sleep")],
         [B("🔄 Restart", callback_data="power:restart"),
-         B("⏻ Shutdown", callback_data="power:shutdown")],
+         B("🔴 Shutdown", callback_data="power:shutdown")],
         _back(),
     ])
 

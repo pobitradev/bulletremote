@@ -91,3 +91,82 @@ def list_all_scripts(cfg):
             seen.add(full)
             out.append((name + suffix, folder, name))
     return out[:40]
+
+
+# ---------------- background script manager (v2.1 freeze fix) ----------------
+# Scripts run as independent asyncio tasks; handlers return immediately,
+# so menus/live card never block behind a running script.
+_running = {}  # id -> {label, proc, started, task}
+_next_id = [1]
+
+
+def _script_cmd(folder, name):
+    path = os.path.join(folder, name)
+    if os.path.commonpath([os.path.abspath(path), os.path.abspath(folder)]) != os.path.abspath(folder):
+        raise ValueError("Blocked: path is outside the scripts folder.")
+    if name.lower().endswith(".py"):
+        return [sys.executable, path]
+    if name.lower().endswith(".js"):
+        return ["node", path]
+    if name.lower().endswith(".bat"):
+        return ["cmd", "/c", path]
+    raise ValueError("Only .py / .js / .bat scripts can be run.")
+
+
+async def start_script(folder, name, label, timeout, on_done):
+    """Start script in background; on_done(id,label,code,dur,output) awaited later."""
+    cmd = _script_cmd(folder, name)
+    sid = _next_id[0]; _next_id[0] += 1
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, cwd=folder, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT)
+    entry = {"label": label, "proc": proc, "started": time.time(), "task": None}
+    _running[sid] = entry
+    log(f"Script start (bg #{sid}): {label} pid={proc.pid}")
+
+    async def _wait():
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            code = proc.returncode
+            text = out.decode("utf-8", errors="replace").strip()[-3000:] or "(no output)"
+        except asyncio.TimeoutError:
+            await stop_script(sid)
+            code, text = None, f"Timeout ({timeout}s) - script was stopped."
+        except asyncio.CancelledError:
+            code, text = None, "Script was stopped from Telegram."
+        except Exception as e:
+            code, text = None, f"Script error: {e}"
+        dur = time.time() - entry["started"]
+        _running.pop(sid, None)
+        log(f"Script done (bg #{sid}): {label} exit={code} ({dur:.1f}s)")
+        try:
+            await on_done(sid, label, code, dur, text)
+        except Exception as e:
+            log(f"Script result report failed: {e}")
+
+    entry["task"] = asyncio.create_task(_wait())
+    return sid
+
+
+def list_running():
+    now = time.time()
+    return [(sid, e["label"], now - e["started"]) for sid, e in _running.items()]
+
+
+async def stop_script(sid):
+    entry = _running.get(sid)
+    if not entry:
+        return False
+    proc = entry["proc"]
+    try:
+        import psutil
+        parent = psutil.Process(proc.pid)
+        for child in parent.children(recursive=True):
+            try: child.kill()
+            except Exception: pass
+        parent.kill()
+    except Exception:
+        try: proc.kill()
+        except Exception: pass
+    log(f"Script stopped (bg #{sid}): {entry['label']}")
+    return True

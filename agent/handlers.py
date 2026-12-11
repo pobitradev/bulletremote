@@ -20,7 +20,7 @@ from telegram import InputMediaPhoto
 from telegram.error import BadRequest, RetryAfter, TelegramError
 from telegram.ext import CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
-from . import (apps_detect, input_control, menus, message_store,
+from . import (apps_detect, input_control, menus, message_store, ui_click,
                runtime_state, screenshot, system_info, tasks, updater)
 from .config import save_config
 
@@ -109,7 +109,10 @@ async def _live_loop(bot, chat_id):
             state = _cards.get(chat_id)
             if not state or not state.get("live"):
                 break
-            await _edit_card_photo(bot, chat_id)
+            try:
+                await _edit_card_photo(bot, chat_id)
+            except Exception as e:
+                tasks.log(f"Live loop error (continuing): {e}")
     except asyncio.CancelledError:
         pass
 
@@ -361,18 +364,46 @@ def register(app, cfg):
             elif data.startswith("script_run:"):
                 idx = int(data.split(":")[1])
                 label, folder, name = context.user_data["script_items"][idx]
+
+                async def _script_done(sid, lbl, code, dur, out):
+                    status = "✅" if code == 0 else "❌"
+                    message_store.track_message(await chat.send_message(
+                        f"{status} <b>{_esc(lbl)}</b> finished\n"
+                        f"Exit code: {code} · Time: {dur:.1f}s\n\n"
+                        f"<pre>{_esc(out)}</pre>", parse_mode="HTML"))
+                    _post_action_refresh(bot, chat_id, delay=1)
+
+                try:
+                    sid = await tasks.start_script(
+                        folder, name, label,
+                        int(cfg.get("script_timeout_seconds", 300)),
+                        _script_done)
+                    await _show(bot, chat_id,
+                                f"▶️ <b>{_esc(label)}</b> started in background "
+                                f"(#{sid}).\nMenus and live screen keep working. "
+                                "Result will arrive here when done.\n"
+                                "Stop it anytime: Scripts → Running Scripts.",
+                                menus.main_card())
+                    _post_action_refresh(bot, chat_id, delay=2)
+                except Exception as e:
+                    await _show(bot, chat_id,
+                                f"❌ Could not start <b>{_esc(label)}</b>: {_esc(e)}",
+                                menus.main_card())
+
+            elif data == "scripts_running":
+                running = tasks.list_running()
                 await _show(bot, chat_id,
-                            f"⏳ <b>{_esc(label)}</b> running...",
-                            menus.main_card())
-                code, dur, out = await tasks.run_script(
-                    folder, name, int(cfg.get("script_timeout_seconds", 300)))
-                status = "✅" if code == 0 else "❌"
-                message_store.track_message(await chat.send_message(
-                    f"{status} <b>{_esc(label)}</b>\nExit code: {code} · "
-                    f"Time: {dur:.1f}s\n\n<pre>{_esc(out)}</pre>",
-                    parse_mode="HTML"))
-                await _show(bot, chat_id, _main_caption(cfg), menus.main_card())
-                _post_action_refresh(bot, chat_id, delay=1)
+                            "▶️ <b>Running Scripts</b>" if running else
+                            "▶️ <b>Running Scripts</b>\nNothing is running now.",
+                            menus.running_scripts_menu(running))
+
+            elif data.startswith("script_stop:"):
+                sid = int(data.split(":")[1])
+                ok = await tasks.stop_script(sid)
+                await _show(bot, chat_id,
+                            "⏹️ Script stop requested." if ok else
+                            "That script already finished.",
+                            menus.running_scripts_menu(tasks.list_running()))
 
             # ---------------- Browser ----------------
             elif data == "browser":
@@ -401,13 +432,17 @@ def register(app, cfg):
             elif data == "type_text":
                 context.user_data["awaiting"] = "type"
                 await _show(bot, chat_id,
-                            "⌨️ <b>Type Text</b>\nSend your text in a message "
-                            "and I will type it into the focused window on the PC.",
+                            "⌨️ <b>Type Text</b>\n"
+                            "1. Open the app on the PC (Apps / Browser)\n"
+                            "2. Click the text field (Mouse → Click by Name, "
+                            "or zone + Click)\n"
+                            "3. Now send your text here in a message — "
+                            "it will be typed into that field 👆",
                             menus.main_card())
 
             elif data == "keys":
                 await _show(bot, chat_id,
-                            "🎹 <b>Keys</b> — tap to press on the PC:",
+                            "🎮 <b>D-Pad + Keys</b> — navigate like a controller:",
                             menus.keys_menu())
 
             elif data.startswith("key:"):
@@ -424,7 +459,7 @@ def register(app, cfg):
 
             elif data == "mouse":
                 await _show(bot, chat_id,
-                            "🖱 <b>Mouse</b>\nTap a zone to move the cursor "
+                            "🖱️ <b>Mouse</b> — red circle on screen = cursor 👆\nTap a zone or use fine nudge, "
                             "there, then tap Click.",
                             menus.mouse_menu())
 
@@ -445,6 +480,39 @@ def register(app, cfg):
             elif data.startswith("scroll:"):
                 amount = 5 if data.endswith("up") else -5
                 await asyncio.to_thread(input_control.scroll, amount)
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            elif data == "noop":
+                pass
+
+            elif data.startswith("nudge:"):
+                _, dx, dy = data.split(":")
+                await asyncio.to_thread(input_control.nudge, int(dx), int(dy))
+                _post_action_refresh(bot, chat_id, delay=1)
+
+            elif data == "click_name":
+                names, err = await asyncio.to_thread(ui_click.list_clickable)
+                if err:
+                    await _show(bot, chat_id, f"👆 <b>Click by Name</b>\n{_esc(err)}",
+                                menus.mouse_menu())
+                else:
+                    context.user_data["click_names"] = names
+                    await _show(bot, chat_id,
+                                "👆 <b>Click by Name</b> — tap an element "
+                                "in the front window:",
+                                menus.list_menu(names, "click_el", back="mouse"))
+
+            elif data.startswith("click_el:"):
+                idx = int(data.split(":")[1])
+                try:
+                    name = await asyncio.to_thread(ui_click.click_named, idx)
+                    tasks.log(f"Click by name: {name}")
+                    await _show(bot, chat_id,
+                                f"👆 Clicked <b>{_esc(name)}</b> — watch the screen 👆",
+                                menus.mouse_menu())
+                except Exception as e:
+                    await _show(bot, chat_id,
+                                f"❌ Click failed: {_esc(e)}", menus.mouse_menu())
                 _post_action_refresh(bot, chat_id, delay=1)
 
             # ---------------- System ----------------
@@ -525,7 +593,7 @@ def register(app, cfg):
                 action = data.split(":", 1)[1]
                 labels = {"lock": "🔒 Lock the PC", "sleep": "😴 Put PC to sleep",
                           "restart": "🔄 Restart the PC",
-                          "shutdown": "⏻ Shut down the PC"}
+                          "shutdown": "🔴 Shut down the PC"}
                 await _show(bot, chat_id,
                             f"⚠️ {labels[action]}?",
                             menus.confirm_menu(f"power_do:{action}",
@@ -634,7 +702,7 @@ def register(app, cfg):
                      "until the PC wakes.",
             "restart": "🔄 PC restarting in 5 seconds. BulletRemote will "
                        "message you when it is back online.",
-            "shutdown": "⏻ PC shutting down in 5 seconds. Goodbye!",
+            "shutdown": "🔴 PC shutting down in 5 seconds. Goodbye!",
         }
         await _show(bot, chat_id, notes[action], menus.main_card())
         await asyncio.sleep(1)

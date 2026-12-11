@@ -62,3 +62,9 @@ You are always in control of the agent. Nothing runs that you cannot see or stop
 - `uninstall-startup.bat` — auto-start OFF
 
 **How to see where it runs from:** while running, the agent writes `agent.pid` (its process ID) and `status.txt` (version, start time, folder path) in this folder. Both disappear on a clean stop. If `STATUS.bat` says NOT RUNNING, it is not running — no guessing.
+
+## v2.1 — Freeze fix + D-Pad + cursor marker
+- Scripts run in background: menus/live screen never freeze; Scripts → Running Scripts → Stop.
+- Red cursor marker drawn on every screenshot.
+- D-Pad navigation (controller cross), fine mouse nudge, Click by Name (pywinauto).
+- Shutdown icon fixed; Type Text shows step-by-step instructions.
