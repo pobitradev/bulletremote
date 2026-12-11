@@ -12,7 +12,7 @@ import time
 try:
     import pyautogui
     pyautogui.FAILSAFE = False
-    pyautogui.PAUSE = 0.02
+    pyautogui.PAUSE = 0.005
 except Exception:  # not installed / no display / import error
     pyautogui = None
 
@@ -212,12 +212,29 @@ def cursor_pos():
 _SPEED_SECONDS = {"slow": 0.45, "normal": 0.25, "fast": 0.10}
 
 
-def smooth_nudge(dx, dy, speed="normal"):
-    """Gesture-style glide: cursor accelerates then settles.
+def _set_cursor(x, y):
+    """Direct SetCursorPos (fast, no per-step pause); pyautogui
+    only as fallback. Returns True if the cursor really moved."""
+    try:
+        return bool(_user32().SetCursorPos(int(x), int(y)))
+    except Exception:
+        pass
+    if HAS_PYAUTOGUI:
+        try:
+            pyautogui.moveTo(int(x), int(y), duration=0)
+            return True
+        except Exception:
+            return False
+    return False
 
-    Splits the move into small steps with ease-in-out so it feels
-    like dragging a finger on a touchpad, not teleporting. Works
-    while the left button is held (drag lock) too.
+
+def smooth_nudge(dx, dy, speed="normal"):
+    """Gesture-style glide: cursor accelerates then settles (v3.8).
+
+    Reliable every tap: direct SetCursorPos steps (pyautogui's
+    per-call pause made rapid taps lag/queue), clamped to the
+    screen, and the final position is set EXACTLY so small nudges
+    never fall short. Works while drag-lock holds the button.
     """
     dx, dy = int(dx), int(dy)
     if not dx and not dy:
@@ -227,20 +244,22 @@ def smooth_nudge(dx, dy, speed="normal"):
         nudge(dx, dy)
         return None
     x0, y0 = pos
+    w, h = screen_size()
+    tx = max(0, min(w - 1, x0 + dx))
+    ty = max(0, min(h - 1, y0 + dy))
+    dx, dy = tx - x0, ty - y0
     dist = max(abs(dx), abs(dy))
-    # v3.5 smoother: duration grows gently with distance, more
-    # steps, so short nudges feel precise and long glides fluid.
-    total = _SPEED_SECONDS.get(speed, 0.25) * max(0.45, min(1.7, dist / 140))
-    steps = max(6, min(42, dist // 4))
+    if dist == 0:
+        return pos
+    total = _SPEED_SECONDS.get(speed, 0.25) * max(0.4, min(1.5, dist / 140))
+    steps = max(4, min(36, dist // 3))
     for i in range(1, steps + 1):
         t = i / steps
         ease = t * t * (3 - 2 * t)  # smoothstep
-        nx, ny = int(x0 + dx * ease), int(y0 + dy * ease)
-        if HAS_PYAUTOGUI:
-            pyautogui.moveTo(nx, ny, duration=0)
-        else:
-            _user32().SetCursorPos(nx, ny)
-        time.sleep(total / steps)
+        _set_cursor(int(x0 + dx * ease), int(y0 + dy * ease))
+        if i < steps:
+            time.sleep(total / steps)
+    _set_cursor(tx, ty)  # exact finish, every tap counts
     return cursor_pos()
 
 

@@ -6,7 +6,7 @@ notifications (e.g. Chrome's "Restore pages?" bubble with its
 cross), other open windows and the taskbar. Elements are merged,
 deduped by rect+name, prioritized foreground + popups first.
 
-v3.7: DESKTOP VIA FOLDER + GRID - UIA alone missed whole columns,
+v3.8: DEEP DESKTOP SCAN - every UIA icon kept, registry Desktop path, folder+grid only adds missed icons. v3.7: DESKTOP VIA FOLDER + GRID - UIA alone missed whole columns,
 so desktop icons come from enumerating the Desktop folders and
 placing every item on the icon grid calibrated from UIA-detected
 icons (agent/desktop_grid.py); system icons keep UIA positions.
@@ -70,7 +70,7 @@ _CAP_FOREGROUND = 44
 _CAP_POPUP = 24
 _CAP_OTHER = 12
 _CAP_SHELL = 10         # taskbar: minimal (v3.2)
-_CAP_DESKTOP = 250      # every desktop icon gets a number (v3.3)
+_CAP_DESKTOP = 400      # every desktop icon gets a number (v3.3)
 _DESKTOP_CLASSES = {"Progman", "WorkerW"}
 
 # Last scan: [{name, name_raw, type, rect, center, is_field,
@@ -195,7 +195,7 @@ def _scan_desktop(session, win_el, hwnd, title, cap,
     sorting biggest-first within each name.
     """
     cands = []
-    for el in session.find_all_descendants(win_el, limit=6000):
+    for el in session.find_all_descendants(win_el, limit=20000):
         data = uia.element_data_any(el)
         if data is None:
             continue
@@ -404,7 +404,11 @@ def scan():
                 for r in ranked if r[0] == 0)
             if fg_big:
                 ranked = [r for r in ranked if r[0] != 2]
-            cover_rects = [r[6] for r in ranked if r[0] in (0, 1, 2)]
+            # Only foreground/popup windows can cover desktop icons.
+            # Background/other windows (incl. cloaked ones UIA still
+            # lists with a full-screen rect) must NOT filter icons
+            # out - that silently ate whole columns (v3.8).
+            cover_rects = [r[6] for r in ranked if r[0] in (0, 1)]
             for priority, win_el, hwnd, title, cap, is_desk, _rect in ranked:
                 found = _scan_window(session, win_el, priority, hwnd,
                                      title, cap, screen_w, screen_h,

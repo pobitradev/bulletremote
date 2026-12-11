@@ -212,7 +212,7 @@ async def _edit_card_photo(bot, chat_id, force=False):
 
 
 # v3.5 variable refresh tuning:
-_POLL_SECONDS = 0.7        # local screen check (nothing sent)
+_POLL_SECONDS = 0.5        # local screen check (nothing sent)
 _MIN_EDIT_GAP = 2.5        # continuous change (movie/moving):
                            # never edit faster than this - API safe
 _INSTANT_AFTER_STILL = 4.0  # first change after stillness this
@@ -401,12 +401,26 @@ async def _show(bot, chat_id, caption, markup):
     return None
 
 
+_refresh_tasks = {}
+
+
 def _post_action_refresh(bot, chat_id, delay=2.0):
-    """After an action, refresh the screen so the result is visible."""
+    """After an action, refresh the screen so the result is visible.
+
+    Coalesced (v3.8): rapid taps (mouse pad) cancel the pending
+    refresh and schedule ONE latest-frame edit, instead of a queue
+    of photo edits flooding Telegram / lagging the buttons."""
+    old_task = _refresh_tasks.get(chat_id)
+    if old_task and not old_task.done():
+        old_task.cancel()
+
     async def _later():
-        await asyncio.sleep(delay)
-        await _edit_card_photo(bot, chat_id, force=True)
-    asyncio.create_task(_later())
+        try:
+            await asyncio.sleep(delay)
+            await _edit_card_photo(bot, chat_id, force=True)
+        except asyncio.CancelledError:
+            pass
+    _refresh_tasks[chat_id] = asyncio.create_task(_later())
 
 
 async def _fresh_card(bot, chat_id, caption=None):
@@ -1286,7 +1300,7 @@ def register(app, cfg):
                     streak = min(streak + 1, 3)
                 else:
                     streak = 0
-                factor = (1, 1.5, 2.2, 3.2)[streak]
+                factor = (1, 1.4, 1.9, 2.5)[streak]
                 context.user_data["last_nudge"] = (dx, dy)
                 context.user_data["nudge_streak"] = streak
                 context.user_data["last_nudge_at"] = now

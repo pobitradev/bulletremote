@@ -28,7 +28,7 @@ def _ignore_rect(full_w, full_h):
     """Screen area that never triggers a refresh (full-screen coords):
     the right half of the taskbar strip - tray icons, clock with
     seconds, network speed meter. Left taskbar icons still count."""
-    return (int(full_w * 0.52), max(0, full_h - 76), full_w, full_h)
+    return (0, max(0, full_h - 84), full_w, full_h)  # whole taskbar: clock/speed/tray never trigger (cursor still does)
 
 
 def frame_signature(img, full_size, box):
@@ -202,8 +202,8 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
     d = ImageDraw.Draw(overlay)
     # Balanced badge: ~30px tall on the sent image - clearly
     # readable on phone, small enough to sit beside an icon.
-    r = max(13, int(14 * scale) + 1)
-    font = _badge_font(int(r * 1.25))
+    r = max(16, int(17 * scale) + 2)
+    font = _badge_font(int(r * 1.35))
     # Every element rect (image coords): a badge must never cover
     # ANY icon/element, not just its own (v3.7).
     all_rects = []
@@ -215,9 +215,13 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
             t0, b0 = m[2] - 18, m[2] + 18
         # Inset to the icon graphic itself (cell rects include
         # label padding; badges may sit in that padding/gap).
-        ix = (r0 - l0) * 0.22
+        # Icon GRAPHIC area only: centred horizontally, top ~55%
+        # of the cell (label sits below). Badges may use the
+        # corner padding/gaps, never the graphic or the name.
+        ix = (r0 - l0) * 0.28
+        gy1 = t0 + (b0 - t0) * 0.55
         all_rects.append(((l0 + ix) * scale, t0 * scale,
-                          (r0 - ix) * scale, b0 * scale))
+                          (r0 - ix) * scale, gy1 * scale))
     placed = []  # (x, y, hw) badge centres already drawn
     for marker in markers:
         if len(marker) == 3:
@@ -240,6 +244,8 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
         # diagonals; scored by overlap so the badge NEVER covers
         # an icon when any clear spot exists (v3.7).
         candidates = [
+            (el[0] - hw + 8, el[1] - r + 8),   # top-left corner gap
+            (el[2] + hw - 8, el[1] - r + 8),   # top-right corner gap
             (el[0] - hw - gap, anchor_y),
             (el[2] + hw + gap, anchor_y),
             (el[0] - hw - gap, el[1] - r - gap),

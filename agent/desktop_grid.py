@@ -1,4 +1,4 @@
-"""Desktop icons via folder enumeration + icon grid (v3.7).
+"""Desktop icons via folder enumeration + icon grid (v3.8).
 
 UI Automation alone misses some desktop icons (Pobitra's whole
 third column never got numbers, v3.1-v3.6). So Smart Scan now:
@@ -18,6 +18,7 @@ Pure filesystem + geometry: no other-process access of any kind.
 """
 import os
 import statistics
+import sys
 
 from . import tasks
 
@@ -27,16 +28,66 @@ _SKIP_FILES = {"desktop.ini"}
 _STRIP_EXTS = (".lnk", ".url", ".website")
 
 
+def _registry_desktop_dirs():
+    """Real Desktop path(s) from the registry (v3.8).
+
+    Root cause of missing icons: the Desktop is often REDIRECTED
+    (OneDrive Known Folder Move, or a custom location) so
+    ~/Desktop is empty/partial while Explorer shows icons from
+    elsewhere. The registry knows the true path - ask it first.
+    """
+    paths = []
+    if sys.platform != "win32":
+        return paths
+    try:
+        import winreg
+    except Exception:
+        return paths
+    queries = [
+        (winreg.HKEY_CURRENT_USER,
+         r"Software\Microsoft\Windows\CurrentVersion\Explorer"
+         r"\User Shell Folders", "Desktop"),
+        (winreg.HKEY_CURRENT_USER,
+         r"Software\Microsoft\Windows\CurrentVersion\Explorer"
+         r"\Shell Folders", "Desktop"),
+        (winreg.HKEY_LOCAL_MACHINE,
+         r"Software\Microsoft\Windows\CurrentVersion\Explorer"
+         r"\User Shell Folders", "Common Desktop"),
+        (winreg.HKEY_LOCAL_MACHINE,
+         r"Software\Microsoft\Windows\CurrentVersion\Explorer"
+         r"\Shell Folders", "Common Desktop"),
+    ]
+    for hive, key, value in queries:
+        try:
+            with winreg.OpenKey(hive, key) as k:
+                raw, _kind = winreg.QueryValueEx(k, value)
+            if raw:
+                paths.append(os.path.expandvars(str(raw)))
+        except Exception:
+            continue
+    return paths
+
+
 def desktop_dirs():
-    """Existing Desktop folders: user, OneDrive, Public (deduped)."""
+    """Existing Desktop folders: registry first, then every known
+    location (user, OneDrive consumer/commercial, Public), deduped."""
     home = os.path.expanduser("~")
     public = os.environ.get("PUBLIC", r"C:\Users\Public")
-    onedrive = os.environ.get("OneDrive") or os.path.join(home, "OneDrive")
+    candidates = list(_registry_desktop_dirs())
+    candidates.append(os.path.join(home, "Desktop"))
+    for env in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        base = os.environ.get(env)
+        if base:
+            candidates.append(os.path.join(base, "Desktop"))
+    candidates.append(os.path.join(home, "OneDrive", "Desktop"))
+    profile = os.environ.get("USERPROFILE")
+    if profile:
+        candidates.append(os.path.join(profile, "Desktop"))
+    candidates.append(os.path.join(public, "Desktop"))
     dirs, seen = [], set()
-    for path in (os.path.join(home, "Desktop"),
-                 os.path.join(onedrive, "Desktop"),
-                 os.path.join(public, "Desktop")):
+    for path in candidates:
         try:
+            path = os.path.expandvars(path)
             key = os.path.normcase(os.path.realpath(path))
         except OSError:
             continue
@@ -60,7 +111,7 @@ def folder_items():
     Sorted by display name (Explorer's usual auto-arrange order),
     which is also the column-major fill order for missed icons.
     """
-    items = []
+    items, seen_paths = [], set()
     for folder in desktop_dirs():
         try:
             entries = list(os.scandir(folder))
@@ -69,6 +120,13 @@ def folder_items():
         for entry in entries:
             if entry.name.lower() in _SKIP_FILES:
                 continue
+            try:
+                real = os.path.normcase(os.path.realpath(entry.path))
+            except OSError:
+                real = os.path.normcase(entry.path)
+            if real in seen_paths:
+                continue
+            seen_paths.add(real)
             items.append({"name": _display_name(entry.name),
                           "path": entry.path})
     items.sort(key=lambda it: it["name"].lower())
@@ -132,53 +190,58 @@ def build_desktop_items(uia_items, screen_w, screen_h):
         for it in anchors:
             c = round((it["center"][0] - origin_x) / spacing_x)
             col_counts[c] = col_counts.get(c, 0) + 1
-        if len(col_counts) >= 2 and col_counts.get(0, 0) >= 3:
-            rows_per_col = col_counts[0]
+        if len(col_counts) >= 2 and max(col_counts.values()) >= 3:
+            # Fullest detected column = rows per column (the first
+            # column may itself be partially detected).
+            rows_per_col = max(col_counts.values())
 
     def cell_of(center):
         col = max(0, round((center[0] - origin_x) / spacing_x))
         row = max(0, round((center[1] - origin_y) / spacing_y))
         return col, row
 
-    # --- match folder items to detected positions by name ---
-    by_name = {}
-    for it in anchors:
-        key = (it.get("name_raw") or it["name"]).strip().lower()
-        by_name.setdefault(key, []).append(it)
-        short = it["name"].strip().lower().rstrip("…")
-        if short != key:
-            by_name.setdefault(short, []).append(it)
-    occupied, matched_anchor_ids = set(), set()
-    result, unmatched = [], []
-    for item in folder:
-        queue = by_name.get(item["name"].strip().lower()) or []
-        anchor = next((a for a in queue
-                       if id(a) not in matched_anchor_ids), None)
-        if anchor is None:
-            unmatched.append(item)
-            continue
-        matched_anchor_ids.add(id(anchor))
-        occupied.add(cell_of(anchor["center"]))
-        result.append(_scan_item(item["name"], anchor["rect"],
-                                 anchor["center"]))
-    # System icons (Recycle Bin / This PC / ...) are not folder
-    # items: keep their UIA position, reserve their cell.
+    # --- v3.8 ROOT-CAUSE FIX: keep EVERY UIA-detected icon ---
+    # v3.7 built the result from folder items + system icons only
+    # and silently DROPPED UIA icons whose name was not in the
+    # folder list (redirected Desktop / name mismatch) - that is
+    # why whole columns kept losing their numbers. Now UIA icons
+    # are the base (exact positions), and folder items UIA missed
+    # only ADD grid-filled numbers. Nothing detected is dropped.
+    result, occupied = [], set()
     for anchor in anchors:
-        name = (anchor.get("name_raw") or anchor["name"]).strip()
-        if id(anchor) in matched_anchor_ids:
-            continue
-        if name.lower() in _SYSTEM_ICONS:
-            matched_anchor_ids.add(id(anchor))
-            occupied.add(cell_of(anchor["center"]))
-            result.append(_scan_item(name, anchor["rect"],
-                                     anchor["center"]))
+        occupied.add(cell_of(anchor["center"]))
+        result.append(dict(anchor))
+    # Unnamed UIA desktop items are real icons too - keep them.
+    for it in uia_items:
+        if it not in anchors and it.get("center"):
+            cell = cell_of(it["center"])
+            if cell not in occupied:
+                occupied.add(cell)
+                result.append(dict(it))
+    anchor_names = {}
+    for anchor in anchors:
+        for key in ((anchor.get("name_raw") or "").strip().lower(),
+                    (anchor.get("name") or "").strip().lower()
+                    .rstrip("…")):
+            if key:
+                anchor_names[key] = anchor_names.get(key, 0) + 1
+    unmatched = []
+    for item in folder:
+        key = item["name"].strip().lower()
+        if anchor_names.get(key, 0) > 0:
+            anchor_names[key] -= 1  # already marked at exact spot
+        else:
+            unmatched.append(item)
     # --- fill remaining cells column-major with missed items ---
     col = row = 0
+    max_col = max(0, int((screen_w - origin_x) // spacing_x))
     for item in unmatched:
         while (col, row) in occupied:
             row += 1
             if row >= rows_per_col:
                 row, col = 0, col + 1
+        if col > max_col:
+            break  # no visible cell left; logged below
         occupied.add((col, row))
         cx = int(origin_x + col * spacing_x)
         cy = int(origin_y + row * spacing_y)
@@ -188,9 +251,10 @@ def build_desktop_items(uia_items, screen_w, screen_h):
         row += 1
         if row >= rows_per_col:
             row, col = 0, col + 1
-    tasks.log(f"Desktop scan: {len(folder)} folder items, "
-              f"{len(anchors)} UIA anchors, {len(unmatched)} filled "
-              f"by grid, {len(result)} icons marked")
+    tasks.log(f"Desktop scan: {len(folder)} folder items from "
+              f"{len(desktop_dirs())} folder(s), {len(anchors)} UIA "
+              f"anchors kept, {len(unmatched)} filled by grid, "
+              f"{len(result)} icons marked")
     return result
 
 

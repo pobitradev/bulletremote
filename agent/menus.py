@@ -14,36 +14,23 @@ def _back():
 
 
 def main_card(live_on=True, update_version=None):
-    """Main card arranged by Pobitra's real use (v3.5):
-    1st = live screen + number navigation (Smart Scan),
-    2nd = typing, then shortcuts/mouse; optional info (system,
-    hardware, network) lives behind More.
-
-    v3.6 update awareness: when a newer version is known, the
-    Update button sits FIRST, above everything, until updated."""
-    live_btn = (B("🔴 Live: ON — tap to stop", callback_data="live_toggle")
+    """Simple main card (v3.8 redesign): few buttons only, so the
+    PC screen photo shows BIG. Everything else lives in More.
+    Update button still sits FIRST when an update is known."""
+    live_btn = (B("🔴 Live ON", callback_data="live_toggle")
                 if live_on else
-                B("⚪ Live: OFF — tap to start", callback_data="live_toggle"))
+                B("⚪ Live OFF", callback_data="live_toggle"))
     rows = []
     if update_version:
         rows.append([B(f"🆕 Update to v{update_version}",
                        callback_data="update")])
     rows += [
         [B("🎯 Smart Scan — tap by number", callback_data="smart_scan")],
-        [live_btn,
-         B("📸 SS Screenshot", callback_data="ss")],
-        [B("⌨️ Type Text", callback_data="type_text"),
-         B("✅ Enter / OK", callback_data="enter_ok")],
+        [live_btn, B("📸 Screenshot", callback_data="ss")],
+        [B("⌨️ Type", callback_data="type_text"),
+         B("🖱️ Mouse", callback_data="mouse")],
         [B("⚡ Shortcuts", callback_data="shortcuts"),
-         B("🖱️ Mouse", callback_data="mouse"),
-         B("🎮 D-Pad", callback_data="keys")],
-        [B("🚀 Apps", callback_data="apps"),
-         B("🌐 Browser", callback_data="browser"),
-         B("📱 This App", callback_data="this_app")],
-        [B("🪟 Windows", callback_data="windows"),
-         B("🔍 Zoom", callback_data="zoom_menu"),
-         B("🧭 Navigate", callback_data="navigate")],
-        [B("➕ More", callback_data="more")],
+         B("➕ More", callback_data="more")],
     ]
     return InlineKeyboardMarkup(rows)
 
@@ -99,15 +86,20 @@ def shortcuts_menu(page=0):
 
 
 def more_menu(live_on=True):
+    """Everything secondary, grouped cleanly (v3.8)."""
     return InlineKeyboardMarkup([
-        [B("🐍 Scripts", callback_data="scripts"),
-         B("🖥️ System", callback_data="system")],
-        [B("🔌 Power", callback_data="power"),
-         B("🔧 Settings", callback_data="settings")],
-        [B("⬆️ Update", callback_data="update"),
-         B("📸 SS Screenshot", callback_data="ss")],
-        [B("⏹️ Stop Live" if live_on else "🔴 Start Live",
-           callback_data="live_toggle")],
+        [B("🚀 Apps", callback_data="apps"),
+         B("🌐 Browser", callback_data="browser")],
+        [B("📱 This App", callback_data="this_app"),
+         B("🎮 D-Pad", callback_data="keys")],
+        [B("🪟 Windows", callback_data="windows"),
+         B("🔍 Zoom", callback_data="zoom_menu")],
+        [B("🧭 Navigate", callback_data="navigate"),
+         B("🐍 Scripts", callback_data="scripts")],
+        [B("🖥️ System", callback_data="system"),
+         B("🔌 Power", callback_data="power")],
+        [B("🔧 Settings", callback_data="settings"),
+         B("⬆️ Update", callback_data="update")],
         _back(),
     ])
 
