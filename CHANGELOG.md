@@ -1,5 +1,13 @@
 # BulletRemote Changelog
 
+## v4.7
+- Final UX: Scan mode + Mouse mode separate, clean main card
+- No number buttons in scan - type the number you see
+- Persistent Smart Scan / Region Scan / D-Pad / Type / Shortcuts
+- Region again shows full screen first, then pick region
+- Typed shortcuts: send ctrl+v, alt+tab, win+d
+- Update banner now shows what changed
+
 ## v4.6
 - Fixed 'pages' error during Smart Scan
 - Desktop icon tap now double-clicks and opens

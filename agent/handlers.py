@@ -38,9 +38,49 @@ _cfg = None  # set by register(); used by send_live_card() from main.py
 # card shows a banner + Update button FIRST until he updates.
 # No extra messages are ever sent for this - banner only, no spam.
 _update_state = {"available": None, "last_check": 0.0,
-                 "checking": False, "watch_task": None}
+                 "checking": False, "watch_task": None,
+                 "changelog": ""}
 _UPDATE_CLICK_THROTTLE = 120   # click-triggered check: max 1 / 2 min
 _UPDATE_PERIODIC = 1800        # automatic check: every 30 min
+
+
+# v4.7 typed shortcuts: "ctrl+v", "control + c", "alt+tab", "win+d"
+# typed as a message press that combo on the PC. Strict allowlist
+# (modifiers + one known key) - never a shell, never arbitrary text.
+_SHORTCUT_MODS = {"ctrl": "ctrl", "control": "ctrl", "alt": "alt",
+                  "shift": "shift", "win": "win", "windows": "win",
+                  "cmd": "win", "super": "win"}
+_SHORTCUT_KEYS = (
+    {chr(c) for c in range(ord("a"), ord("z") + 1)}
+    | {str(d) for d in range(10)}
+    | {f"f{n}" for n in range(1, 13)}
+    | {"tab", "esc", "escape", "enter", "space", "backspace",
+       "delete", "home", "end", "pageup", "pagedown", "up", "down",
+       "left", "right", "plus", "minus", "printscreen"})
+_SHORTCUT_KEY_ALIAS = {"escape": "esc"}
+
+
+def parse_shortcut(text):
+    """'ctrl+v' -> ['ctrl', 'v']; None if not an allowed combo.
+
+    Needs at least one modifier and exactly one final key, so
+    ordinary typed text is never mistaken for a shortcut."""
+    raw = (text or "").strip().lower()
+    if not raw or len(raw) > 40:
+        return None
+    parts = [p for p in raw.replace("+", " ").split() if p]
+    if len(parts) < 2 or len(parts) > 4:
+        return None
+    mods, key = parts[:-1], parts[-1]
+    if any(p not in _SHORTCUT_MODS for p in mods):
+        return None
+    if key not in _SHORTCUT_KEYS:
+        return None
+    combo = [_SHORTCUT_MODS[p] for p in mods]
+    if len(set(combo)) != len(combo):
+        return None
+    combo.append(_SHORTCUT_KEY_ALIAS.get(key, key))
+    return combo
 
 
 def _authorized(cfg, user_id):
@@ -116,7 +156,13 @@ def _update_banner():
     version = _update_available()
     if not version:
         return ""
-    return f"🆕 <b>New update arrived — v{_esc(version)}</b>\n"
+    banner = f"🆕 <b>New update arrived — v{_esc(version)}</b>\n"
+    notes = (_update_state.get("changelog") or "").strip()
+    if notes:  # what changed, right in the banner (v4.7)
+        lines = [ln.strip("- ").strip()
+                 for ln in notes.splitlines() if ln.strip()][:4]
+        banner += "".join(f"• {_esc(ln[:70])}\n" for ln in lines)
+    return banner
 
 
 def _main_markup():
@@ -253,19 +299,17 @@ def _region_filter(elements, rect):
 
 def _region_caption_markup(elements, region, rect, note=None):
     found = _region_filter(elements, rect)
-    ranked = sorted(found, key=lambda t: -smart_scan.priority_score(t[2]))
-    top = ranked[:10]
     label = screenshot.REGION_LABELS.get(region, region)
     caption = (f"🔎 <b>Region Scan — {label}</b> · {len(found)} spots 👆\n"
-               "Zoomed crop; tap a number button or <b>type its number</b> "
-               "— it clicks the real spot on the PC.\n"
+               "Zoomed crop. <b>Type the number</b> you see (e.g. <b>5</b>) "
+               "and send — it clicks the real spot on the PC.\n"
+               "🔎 Region Scan again = full screen first, then pick "
+               "another region.\n"
                f"🔴 live {datetime.now():%I:%M:%S %p} · "
-               "🟡 tap · 🔵 text field")
+               "🟡 tap · 🔵 text field (tap, then type)")
     if note:
         caption = note + "\n" + caption
-    markup = menus.region_scan_menu(
-        [(idx, num, it["name"], it["is_field"]) for num, idx, it in top],
-        region)
+    markup = menus.region_scan_menu(region=region)
     return caption[:1024], markup, found
 
 
@@ -274,26 +318,22 @@ def _live_due(now, last, interval=_SCAN_LIVE_INTERVAL):
     return now - (last or 0) >= interval
 
 
-def _scan_caption_markup(elements, title, page, note=None, double_next=False):
-    pages = max(1, smart_scan.top_page_count())
-    page = max(0, min(page, pages - 1))
-    items = smart_scan.top_items(page)
+def _scan_caption_markup(elements, title, page=0, note=None,
+                         double_next=False):
+    """Scan caption + persistent controls (v4.7): no number
+    buttons - he types the number he sees on the screenshot."""
     caption = (f"🎯 <b>Smart Scan</b> — {len(elements)} tappable "
                f"spots 👆\n"
-               "⭐ Below: the 10 most likely needed. "
-               "Any other spot: just <b>type its number</b> "
-               f"(e.g. <b>22</b>) and send — it gets tapped.\n"
+               "<b>Type the number</b> you see (e.g. <b>22</b>) "
+               "and send — it gets tapped. "
+               "Shortcuts work too: send <b>ctrl+v</b>.\n"
                f"🖥️ {_esc(title or 'Full screen')} · "
-               f"Top list {page + 1}/{pages} · "
                f"🔴 live {datetime.now():%I:%M:%S %p}\n"
-               "🟡 yellow badge = tap · 🔵 blue badge = text field (tap, then type)")
+               "🟡 yellow badge = tap · 🔵 blue badge = text field "
+               "(tap, then type)")
     if note:
         caption = note + "\n" + caption
-    markup = menus.scan_menu(
-        [(idx, num, it["name"], it["is_field"])
-         for idx, num, it in items], page, pages,
-        double_next=double_next)
-    return caption[:1024], markup, page
+    return caption[:1024], menus.scan_menu(double_next=double_next), 0
 
 
 async def _refresh_scan_live(bot, chat_id):
@@ -348,7 +388,9 @@ async def _refresh_scan_live(bot, chat_id):
         # preserved interaction mode), live refresh edits ONLY the
         # photo/markers - never swaps their keyboard back to scan
         # buttons or another page.
-        if state.get("mode") in ("scan_dpad", "dpad", "mouse", "keys"):
+        if state.get("mode") in ("scan_dpad", "dpad", "mouse", "keys",
+                                 "region_choose", "scan_shortcuts",
+                                 "scan_type"):
             caption = state.get("caption") or caption
             markup = state.get("markup") or markup
             page = state.get("scan_page", page)
@@ -789,6 +831,13 @@ async def _check_update_bg(bot, chat_id):
     if available == _update_state.get("available"):
         return  # nothing changed - no edit, no spam
     _update_state["available"] = available
+    _update_state["changelog"] = ""
+    if available:
+        try:
+            _update_state["changelog"] = await asyncio.to_thread(
+                updater.fetch_changelog_section, available, 10)
+        except Exception:
+            pass  # banner without notes beats no banner
     if available:
         tasks.log(f"Update awareness: v{available} available "
                    f"(running v{local}) - banner on main card")
@@ -836,7 +885,8 @@ def register(app, cfg):
             "Live screen on top, control buttons below 👇")
 
     async def _show_scan(bot, chat_id, context, page=0, rescan=True,
-                         note=None, region=None):
+                         note=None, region=None, markup_override=None,
+                         mode_override=None):
         """Smart Scan: numbered markers on screen + matching buttons."""
         state = _cards.get(chat_id)
         if not smart_scan.HAS_UIA:
@@ -913,7 +963,9 @@ def register(app, cfg):
             await send_live_card(bot, chat_id)
             state = _cards.get(chat_id)
         state["scan"] = True
-        state["mode"] = "scan"
+        state["mode"] = mode_override or "scan"
+        if markup_override is not None:
+            markup = markup_override
         state["scan_region"] = region
         state["region_map"] = region_map
         state["scan_page"] = page
@@ -976,15 +1028,18 @@ def register(app, cfg):
         if item["is_field"]:
             state = _cards.get(chat_id)
             if state:
-                state["scan"] = False
+                state["scan"] = True  # stay in Scan mode (v4.7)
+                state["mode"] = "scan_type"
             context.user_data["awaiting"] = "type"
             await _show(
                 bot, chat_id,
                 f"⌨️ <b>{_esc(item['name'])}</b> selected 👆\n"
                 "Now send your text here in a message — it will "
-                "be typed into that field. Then tap the big "
+                "be typed into that field (or send <b>ctrl+v</b> "
+                "to paste). Then tap the big "
                 "✅ Search / Enter button to submit.",
-                menus.type_menu())
+                menus.type_menu(in_scan=True, region=region),
+                mode="scan_type")
             _post_action_refresh(bot, chat_id, delay=1)
         else:
             await asyncio.sleep(2)  # let the page react
@@ -1031,9 +1086,15 @@ def register(app, cfg):
                                "last_interaction_at": time.monotonic()}
             _ensure_loop(bot, chat_id)
 
-        # Leaving Smart Scan for any other menu resumes the live photo.
-        if (not data.startswith(("scan", "region"))
-                and data != "smart_scan"):
+        # Leaving Smart Scan for any other menu resumes the live
+        # photo. Type / Shortcuts / keys are Scan-mode controls
+        # (v4.7) - they must NOT kick him out of Scan mode.
+        _scan_safe = ("smart_scan", "type_text", "type_mode_enter",
+                      "type_mode_plain", "shortcuts", "shortcut_type",
+                      "enter_ok")
+        if (not data.startswith(("scan", "region", "shortcuts_page:",
+                                 "hotkey:", "key:"))
+                and data not in _scan_safe):
             state = _cards.get(chat_id)
             if state and state.get("scan"):
                 state["scan"] = False
@@ -1110,11 +1171,26 @@ def register(app, cfg):
                 await _show_scan(bot, chat_id, context, page=0)
 
             elif data == "region_menu":
+                _st = _cards.get(chat_id) or {}
                 await _show(bot, chat_id,
-                            "🔎 <b>Region Scan</b> — pick a part of "
-                            "the screen; it zooms in with numbers, "
-                            "tap maps to the real spot:",
-                            menus.region_menu())
+                            "🔎 <b>Region Scan</b> — the full numbered "
+                            "screen is above 👆 Pick a part of it; "
+                            "it zooms in with numbers, typing a "
+                            "number clicks the real spot:",
+                            menus.region_menu(),
+                            mode="region_choose"
+                            if _st.get("scan") else None)
+
+            elif data == "region_again":
+                # v4.7: from inside a region, FIRST show the FULL
+                # numbered screen, region choices below it - so he
+                # can see where to go next instead of guessing.
+                await _show_scan(
+                    bot, chat_id, context, page=0, region=None,
+                    note="🖥️ <b>Full screen</b> — now pick the next "
+                         "region below 👇 (or type a number here)",
+                    markup_override=menus.region_menu(),
+                    mode_override="region_choose")
 
             elif data.startswith("region_scan:"):
                 await _show_scan(bot, chat_id, context, page=0,
@@ -1142,6 +1218,7 @@ def register(app, cfg):
                     bot, chat_id, context,
                     page=context.user_data.get("scan_page", 0),
                     rescan=False,
+                    region=(state or {}).get("scan_region"),
                     note=("🖱️🖱️ <b>Double-click ON</b> — next number "
                           "tap double-clicks (opens files/icons)."
                           if state and state.get("double_next") else
@@ -1160,8 +1237,10 @@ def register(app, cfg):
                     "🎮 <b>D-Pad navigation</b> — arrows move the "
                     "selection on the PC, ⏎ OK opens it.\n"
                     "Live screen keeps refreshing; D-Pad stays. "
-                    "⬅️ Scan Buttons returns to number buttons.",
-                    menus.scan_dpad_menu(), mode="scan_dpad")
+                    "🎯 Smart Scan below returns to scan controls.",
+                    menus.scan_dpad_menu(
+                        region=(state or {}).get("scan_region")),
+                    mode="scan_dpad")
 
             elif data.startswith("scan_key:"):
                 name = data.split(":", 1)[1]
@@ -1176,10 +1255,11 @@ def register(app, cfg):
                     await _refresh_scan_live(bot, chat_id)
 
             elif data == "scan_back":
+                _st = _cards.get(chat_id) or {}
                 await _show_scan(
                     bot, chat_id, context,
                     page=context.user_data.get("scan_page", 0),
-                    rescan=False)
+                    rescan=False, region=_st.get("scan_region"))
 
             elif data == "scan_exit":
                 state = _cards.get(chat_id)
@@ -1481,16 +1561,20 @@ def register(app, cfg):
             # ---------------- Type text / keys / mouse ----------------
             elif data == "type_text":
                 context.user_data["awaiting"] = "type"
+                _st = _cards.get(chat_id) or {}
+                _in_scan = bool(_st.get("scan"))
                 await _show(bot, chat_id,
                             "⌨️ <b>Type Text</b>\n"
-                            "1. Open the app on the PC (Apps / Browser)\n"
-                            "2. Click the text field (Mouse → Click by Name, "
-                            "or zone + Click)\n"
-                            "3. Now send your text here in a message — "
-                            "it will be typed into that field 👆\n"
-                            "After typing, tap the big ✅ Search / Enter "
-                            "button to submit.",
-                            menus.type_menu())
+                            "Send your text here in a message — it "
+                            "will be typed into the focused field 👆\n"
+                            "Shortcut commands work too: send "
+                            "<b>ctrl+v</b>, <b>alt+tab</b>, <b>win+d</b>.\n"
+                            "After typing, tap the big ✅ Search / "
+                            "Enter button to submit.",
+                            menus.type_menu(
+                                in_scan=_in_scan,
+                                region=_st.get("scan_region")),
+                            mode="scan_type" if _in_scan else None)
 
             elif data == "keys":
                 await _show(bot, chat_id,
@@ -1505,26 +1589,54 @@ def register(app, cfg):
             elif data == "shortcuts" or data.startswith("shortcuts_page:"):
                 page = int(data.split(":")[1]) \
                     if data.startswith("shortcuts_page:") else 0
-                pages = max(1, (len(menus.SHORTCUTS)
-                                + menus.SHORTCUTS_PAGE_SIZE - 1)
-                            // menus.SHORTCUTS_PAGE_SIZE)
+                _st = _cards.get(chat_id) or {}
+                _in_scan = bool(_st.get("scan"))
+                _size = 9 if _in_scan else menus.SHORTCUTS_PAGE_SIZE
+                pages = max(1, (len(menus.SHORTCUTS) + _size - 1)
+                            // _size)
                 await _show(
                     bot, chat_id,
                     f"⚡ <b>Shortcuts</b> — page {page + 1}/{pages}, "
-                    "most used first. Tap one, it presses on the PC 👆",
-                    menus.shortcuts_menu(page))
+                    "most used first. Tap one, it presses on the "
+                    "PC 👆\nOr just <b>type it</b>: send "
+                    "<b>ctrl+v</b> / <b>alt+tab</b> / <b>win+d</b>.",
+                    menus.shortcuts_menu(page, in_scan=_in_scan),
+                    mode="scan_shortcuts" if _in_scan else None)
+
+            elif data == "shortcut_type":
+                context.user_data["awaiting"] = "shortcut"
+                _st = _cards.get(chat_id) or {}
+                _in_scan = bool(_st.get("scan"))
+                await _show(
+                    bot, chat_id,
+                    "⌨️ <b>Type a shortcut</b> and send it:\n"
+                    "<b>ctrl+v</b> paste · <b>ctrl+c</b> copy · "
+                    "<b>ctrl+z</b> undo\n"
+                    "<b>alt+tab</b> switch app · <b>win+d</b> "
+                    "desktop · <b>win+e</b> Explorer\n"
+                    "Modifiers: ctrl / alt / shift / win + one key.",
+                    menus.shortcuts_menu(0, in_scan=_in_scan),
+                    mode="scan_shortcuts" if _in_scan else None)
 
             elif data.startswith("key:"):
                 name = data.split(":", 1)[1]
                 await asyncio.to_thread(input_control.press_key, name)
                 tasks.log(f"Key press: {name}")
-                _post_action_refresh(bot, chat_id, delay=0.7)
+                _st = _cards.get(chat_id) or {}
+                if _st.get("scan"):
+                    _st["last_scan_edit_at"] = 0
+                else:
+                    _post_action_refresh(bot, chat_id, delay=0.7)
 
             elif data.startswith("hotkey:"):
                 combo = data.split(":", 1)[1].split("+")
                 await asyncio.to_thread(input_control.hotkey, *combo)
                 tasks.log(f"Hotkey: {'+'.join(combo)}")
-                _post_action_refresh(bot, chat_id, delay=0.7)
+                _st = _cards.get(chat_id) or {}
+                if _st.get("scan"):
+                    _st["last_scan_edit_at"] = 0
+                else:
+                    _post_action_refresh(bot, chat_id, delay=0.7)
 
             elif data == "mouse":
                 await _show(
@@ -2412,7 +2524,41 @@ def register(app, cfg):
         _touch_live(chat_id)
         mode = context.user_data.pop("awaiting", None)
         text = (update.message.text or "").strip()
-        if mode == "url" and text:
+        combo = parse_shortcut(text) if mode in (
+            None, "type", "type_enter", "shortcut") else None
+        if combo:
+            # v4.7: typed shortcut command, e.g. "ctrl+v".
+            await asyncio.to_thread(input_control.hotkey, *combo)
+            tasks.log(f"Typed shortcut: {'+'.join(combo)}")
+            _st = _cards.get(chat_id) or {}
+            if _st.get("scan"):
+                _st["last_scan_edit_at"] = 0
+                await _show(
+                    context.bot, chat_id,
+                    f"⚡ <b>{_esc('+'.join(combo))}</b> pressed 👆\n"
+                    "Type a scan number, another shortcut "
+                    "(ctrl+v), or use the controls below.",
+                    menus.region_scan_menu(
+                        region=_st.get("scan_region"))
+                    if _st.get("scan_region") else menus.scan_menu(
+                        double_next=bool(_st.get("double_next"))),
+                    mode="scan")
+            else:
+                await _show(context.bot, chat_id,
+                            f"⚡ <b>{_esc('+'.join(combo))}</b> "
+                            "pressed 👆", _main_markup())
+                _post_action_refresh(context.bot, chat_id, delay=0.7)
+        elif mode == "shortcut" and text:
+            _st = _cards.get(chat_id) or {}
+            await _show(
+                context.bot, chat_id,
+                f"⚡ <b>{_esc(text[:40])}</b> is not a shortcut I "
+                "know. Use ctrl / alt / shift / win + one key, "
+                "e.g. <b>ctrl+v</b>, <b>alt+tab</b>, <b>win+d</b>.",
+                menus.shortcuts_menu(
+                    0, in_scan=bool(_st.get("scan"))),
+                mode="scan_shortcuts" if _st.get("scan") else None)
+        elif mode == "url" and text:
             url = text if text.startswith(("http://", "https://")) \
                 else "https://" + text
             await asyncio.to_thread(webbrowser.open, url)
@@ -2451,10 +2597,14 @@ def register(app, cfg):
             try:
                 method = await asyncio.to_thread(input_control.type_text, text)
                 tasks.log(f"Typed text ({method}, {len(text)} chars)")
+                _st = _cards.get(chat_id) or {}
                 await _show(context.bot, chat_id,
                             f"⌨️ Typed <b>{_esc(text[:60])}</b> 👆\n"
                             "Tap ✅ Search / Enter to submit, or type more.",
-                            menus.type_done_menu())
+                            menus.type_done_menu(
+                                in_scan=bool(_st.get("scan")),
+                                region=_st.get("scan_region")),
+                            mode="scan_type" if _st.get("scan") else None)
             except Exception as e:
                 await _show(context.bot, chat_id,
                             f"❌ Typing failed: {_esc(e)}", _main_markup())
@@ -2483,14 +2633,12 @@ def register(app, cfg):
                             f"🎯 Number <b>{number}</b> is not on this "
                             f"scan (spots are 1–{total}).\n"
                             "Look at the screenshot and type a number "
-                            "you see, or tap 🔄 Re-scan.",
-                            menus.scan_menu(
-                                [(idx, num, it["name"], it["is_field"])
-                                 for idx, num, it in smart_scan.top_items(
-                                     context.user_data.get(
-                                         "scan_page", 0))],
-                                context.user_data.get("scan_page", 0),
-                                smart_scan.top_page_count()))
+                            "you see, or tap 🎯 Smart Scan to re-scan.",
+                            menus.region_scan_menu(region=region)
+                            if region else menus.scan_menu(
+                                double_next=bool(
+                                    _st.get("double_next"))),
+                            mode="scan")
         else:
             if chat_id not in _cards:
                 await send_live_card(context.bot, chat_id)

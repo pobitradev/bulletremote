@@ -32,6 +32,8 @@ REPO = "pobitradev/bulletremote"
 BRANCH = "main"
 ZIP_URL = f"https://codeload.github.com/{REPO}/zip/refs/heads/{BRANCH}"
 VERSION_URL = f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/VERSION"
+CHANGELOG_URL = (f"https://raw.githubusercontent.com/{REPO}/"
+                 f"{BRANCH}/CHANGELOG.md")
 
 VERSION_PATH = os.path.join(BASE_DIR, "VERSION")
 NOTICE_PATH = os.path.join(BASE_DIR, ".update_notice.json")
@@ -155,6 +157,27 @@ def check_remote_version(timeout=15):
     req = urllib.request.Request(url, headers=_no_cache_headers())
     with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
         return resp.read().decode("utf-8", errors="replace").strip()
+
+
+def fetch_changelog_section(version, timeout=10):
+    """Bullet lines under '## v<version>' in remote CHANGELOG.md.
+
+    Returns '' on any failure - the update banner then simply
+    shows without notes (v4.7)."""
+    import urllib.request
+    url = f"{CHANGELOG_URL}?t={int(time.time())}"
+    req = urllib.request.Request(url, headers=_no_cache_headers())
+    with urllib.request.urlopen(
+            req, timeout=timeout, context=_ssl_context()) as resp:
+        text = resp.read().decode("utf-8", "replace")
+    lines, inside = [], False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            inside = line.strip().lstrip("# ").strip() == f"v{version}"
+            continue
+        if inside and line.strip():
+            lines.append(line.strip())
+    return "\n".join(lines[:6])
 
 
 def _download_zip(dest_path, timeout=120, progress_cb=None):

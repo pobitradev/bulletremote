@@ -111,3 +111,12 @@ You are always in control of the agent. Nothing runs that you cannot see or stop
 - Fixed `pages` crash in scan flow.
 - Desktop icon number tap double-clicks; Double toggle for Explorer files.
 - D-Pad/mouse/keys keyboard preserved during live refresh.
+
+## v4.7
+- Final UX: two modes - Scan mode and Mouse mode (separate, no scan options in Mouse).
+- Scan mode has NO number buttons: read the number on the screenshot and type it.
+- Persistent bottom controls in Scan mode: Smart Scan, Region Scan, D-Pad, Type, Shortcuts.
+- Tapping Region Scan inside a region first shows the FULL numbered screen, then region choices.
+- Typed shortcuts: send `ctrl+v`, `ctrl+c`, `alt+tab`, `win+d` as a message and it presses on the PC (allowlist only).
+- Main card: Smart Scan, Region Scan, Live/Screenshot, Type, Mouse, Shortcuts, Settings / More (update + settings inside).
+- Update banner includes the changelog for the new version.
