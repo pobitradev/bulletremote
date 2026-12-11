@@ -306,13 +306,15 @@ def power_menu():
     ])
 
 
-def settings_menu(interval):
+def settings_menu(interval, auto_clean=True):
     return InlineKeyboardMarkup([
         [B(f"⏱ Live refresh: {interval}s", callback_data="interval_menu"),
          B("🔍 Zoom view", callback_data="zoom_menu")],
         [B("📦 Fix / Install Packages", callback_data="fix_packages")],
         [B("⬆️ Update Check", callback_data="update"),
          B("🧹 Clean Chat", callback_data="clean_chat")],
+        [B(f"🧼 Auto-clean chat: {'ON' if auto_clean else 'OFF'}",
+           callback_data="auto_clean_toggle")],
         [B("🛑 Stop Agent", callback_data="stop_agent")],
         _back(),
     ])

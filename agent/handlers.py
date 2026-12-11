@@ -56,6 +56,10 @@ def _interval(cfg):
         return 4
 
 
+def _auto_clean(cfg):
+    return bool(cfg.get("auto_clean_chat", True))
+
+
 def _zoom(cfg):
     view = cfg.get("zoom_view", "full")
     return view if view in screenshot.ZOOM_VIEWS else "full"
@@ -147,10 +151,49 @@ async def _live_loop(bot, chat_id):
         pass
 
 
+def _delete_user_msg(bot, update):
+    """Track + delete the owner's command/text message (auto-clean)."""
+    msg = update.effective_message
+    if msg is None or not _auto_clean(_cfg):
+        return
+    message_store.track_user_message(msg)
+
+    async def _later():
+        await asyncio.sleep(1)
+        await message_store.delete_message(bot, msg.chat.id,
+                                           msg.message_id)
+    asyncio.create_task(_later())
+
+
+async def _cleanup_loop(bot, chat_id):
+    """Every ~3 min: delete tracked bot + user messages older than
+    2 min, keeping only the live card and the latest result."""
+    try:
+        while chat_id in _cards:
+            await asyncio.sleep(180)
+            if chat_id not in _cards or not _auto_clean(_cfg):
+                continue
+            try:
+                state = _cards.get(chat_id)
+                keep = [state["message_id"]] if state else []
+                deleted, failed = await message_store.cleanup_periodic(
+                    bot, chat_id, keep_ids=keep, older_than=120)
+                if deleted or failed:
+                    tasks.log(
+                        f"Auto-clean: {deleted} old messages deleted, "
+                        f"{failed} failed (may be older than 48h)")
+            except Exception as e:
+                tasks.log(f"Auto-clean error (continuing): {e}")
+    except asyncio.CancelledError:
+        pass
+
+
 def _stop_card(chat_id):
     state = _cards.pop(chat_id, None)
     if state and state.get("task"):
         state["task"].cancel()
+    if state and state.get("cleanup_task"):
+        state["cleanup_task"].cancel()
 
 
 def _ensure_loop(bot, chat_id):
@@ -181,7 +224,9 @@ async def send_live_card(bot, chat_id, caption=None):
     _cards[chat_id] = {"message_id": msg.message_id, "task": None,
                        "hash": digest, "caption": caption,
                        "markup": markup, "live": True,
-                       "main_view": caption.startswith("🔴")}
+                       "main_view": caption.startswith("🔴"),
+                       "cleanup_task": asyncio.create_task(
+                           _cleanup_loop(bot, chat_id))}
     _ensure_loop(bot, chat_id)
     return msg
 
@@ -355,6 +400,7 @@ def register(app, cfg):
     async def start(update, context):
         if not await _guard(cfg, update):
             return
+        _delete_user_msg(context.bot, update)
         await _fresh_card(
             context.bot, update.effective_chat.id,
             f"🖥 <b>BulletRemote v{updater.current_version()}</b> ready!\n"
@@ -412,7 +458,7 @@ def register(app, cfg):
             return
         caption = (f"🎯 <b>Smart Scan</b> — tap a number below, it gets "
                    f"tapped on the PC 👆\n"
-                   f"🪟 {_esc(title or 'Front window')} · "
+                   f"🖥️ {_esc(title or 'Full screen')} · "
                    f"Page {page + 1}/{pages} · "
                    f"{len(elements)} tappable spots\n"
                    "🟡 button/link · 🔵 text field (tap, then type)")
@@ -1083,10 +1129,12 @@ def register(app, cfg):
                 await _show(bot, chat_id,
                             f"🔧 <b>Settings</b>\n\n"
                             f"Version: <b>v{updater.current_version()}</b>\n"
-                            f"Live refresh: {_interval(cfg)}s\n"
+                            f"Live refresh: {_interval(cfg)}s · "
+                            f"Auto-clean: "
+                            f"{'ON' if _auto_clean(cfg) else 'OFF'}\n"
                             f"Scripts folder: <code>{_esc(cfg.get('scripts_folder'))}</code>\n"
                             f"Packages: {pkg_lines}",
-                            menus.settings_menu(_interval(cfg)))
+                            menus.settings_menu(_interval(cfg), _auto_clean(cfg)))
 
             elif data == "fix_packages":
                 missing = await asyncio.to_thread(deps.missing_packages)
@@ -1095,7 +1143,7 @@ def register(app, cfg):
                                 "📦 <b>Packages</b>\n✅ Everything is "
                                 "installed - Smart Scan and Click by "
                                 "Name are ready 🎯👆",
-                                menus.settings_menu(_interval(cfg)))
+                                menus.settings_menu(_interval(cfg), _auto_clean(cfg)))
                 else:
                     names = ", ".join(n for n, _ in missing)
                     await _show(bot, chat_id,
@@ -1103,7 +1151,7 @@ def register(app, cfg):
                                 f"Installing: <b>{_esc(names)}</b>\n"
                                 "Progress messages below - this can "
                                 "take a minute...",
-                                menus.settings_menu(_interval(cfg)))
+                                menus.settings_menu(_interval(cfg), _auto_clean(cfg)))
                     ok, result = await ensure_deps(bot, chat_id)
                     if ok:
                         await _show(
@@ -1111,7 +1159,7 @@ def register(app, cfg):
                             "📦 <b>Packages fixed</b> ✅\n"
                             f"Installed: {_esc(', '.join(result['installed']))}\n"
                             "Smart Scan and Click by Name are ready 🎯👆",
-                            menus.settings_menu(_interval(cfg)))
+                            menus.settings_menu(_interval(cfg), _auto_clean(cfg)))
                     else:
                         await _show(
                             bot, chat_id,
@@ -1132,7 +1180,25 @@ def register(app, cfg):
                 tasks.log(f"Live interval set to {_interval(cfg)}s")
                 await _show(bot, chat_id,
                             f"✅ Live refresh set to <b>{_interval(cfg)}s</b>.",
-                            menus.settings_menu(_interval(cfg)))
+                            menus.settings_menu(_interval(cfg), _auto_clean(cfg)))
+
+            elif data == "auto_clean_toggle":
+                cfg["auto_clean_chat"] = not _auto_clean(cfg)
+                save_config(cfg)
+                tasks.log(f"Auto-clean chat: "
+                          f"{'ON' if _auto_clean(cfg) else 'OFF'}")
+                await _show(bot, chat_id,
+                            "🧼 <b>Auto-clean chat: "
+                            f"{'ON' if _auto_clean(cfg) else 'OFF'}</b>\n"
+                            + ("Old bot messages and your command "
+                               "messages will be deleted automatically, "
+                               "keeping only the live card and the "
+                               "latest result."
+                               if _auto_clean(cfg) else
+                               "Messages will stay in the chat. "
+                               "Use 🧹 Clean Chat anytime."),
+                            menus.settings_menu(_interval(cfg),
+                                                _auto_clean(cfg)))
 
             elif data == "clean_chat":
                 await _fresh_card(
@@ -1460,6 +1526,7 @@ def register(app, cfg):
     async def on_text(update, context):
         if not await _guard(cfg, update):
             return
+        _delete_user_msg(context.bot, update)
         chat_id = update.effective_chat.id
         mode = context.user_data.pop("awaiting", None)
         text = (update.message.text or "").strip()

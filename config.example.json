@@ -1,1 +1,41 @@
-{"allowed_user_id":123456789,"apps":[{"name":"Chrome","path":"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe","process_name":"chrome.exe"},{"name":"VS Code","path":"C:\\Users\\YourName\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe","process_name":"Code.exe"},{"name":"Notepad","path":"notepad.exe","process_name":"notepad.exe"}],"bot_token":"PUT_YOUR_BOT_TOKEN_HERE","files":[{"name":"Downloads","path":"C:\\Users\\YourName\\Downloads"},{"name":"Documents","path":"C:\\Users\\YourName\\Documents"},{"name":"Desktop","path":"C:\\Users\\YourName\\Desktop"}],"live_interval_seconds":7,"screenshot_jpeg_quality":70,"screenshot_max_width":1280,"script_timeout_seconds":300,"scripts_folder":"C:\\Users\\YourName\\Scripts"}
+{
+  "allowed_user_id": 123456789,
+  "apps": [
+    {
+      "name": "Chrome",
+      "path": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "process_name": "chrome.exe"
+    },
+    {
+      "name": "VS Code",
+      "path": "C:\\Users\\YourName\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
+      "process_name": "Code.exe"
+    },
+    {
+      "name": "Notepad",
+      "path": "notepad.exe",
+      "process_name": "notepad.exe"
+    }
+  ],
+  "bot_token": "PUT_YOUR_BOT_TOKEN_HERE",
+  "files": [
+    {
+      "name": "Downloads",
+      "path": "C:\\Users\\YourName\\Downloads"
+    },
+    {
+      "name": "Documents",
+      "path": "C:\\Users\\YourName\\Documents"
+    },
+    {
+      "name": "Desktop",
+      "path": "C:\\Users\\YourName\\Desktop"
+    }
+  ],
+  "live_interval_seconds": 7,
+  "screenshot_jpeg_quality": 70,
+  "screenshot_max_width": 1280,
+  "script_timeout_seconds": 300,
+  "scripts_folder": "C:\\Users\\YourName\\Scripts",
+  "auto_clean_chat": true
+}

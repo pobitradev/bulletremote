@@ -1,4 +1,4 @@
-"""BulletRemote v2.5 - Telegram-controlled Windows PC remote agent.
+"""BulletRemote v2.6 - Telegram-controlled Windows PC remote agent.
 
 First run: console setup wizard (bot token + your Telegram user ID).
 After setup: runs quietly in background (use run-hidden.vbs / Startup).

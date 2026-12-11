@@ -1,4 +1,6 @@
-# BulletRemote v2.5 — Telegram দিয়ে PC Control
+# BulletRemote v2.6 — Telegram দিয়ে PC Control
+- **🎯 Full-Screen Smart Scan (v2.6)** — শুধু front window না, পুরো screen scan: সব খোলা window, popup/dialog (যেমন Chrome-এর "Restore pages?" bubble আর তার ✖ cross), notification আর taskbar-ও নম্বর পাবে। Foreground + popup সবার আগে, একবারে সর্বোচ্চ 96টা; অন্য window-র নম্বর চাপলে সেই window সামনে এসে click হবে
+- **🧼 Aggressive chat cleanup (v2.6)** — bot-এর পুরনো message আর তোমার command/text message কাজ শেষে নিজে মুছে যাবে; প্রতি ~3 মিনিটে periodic cleanup-এ থাকবে শুধু live card + সর্বশেষ result। Settings-এ **Auto-clean chat ON/OFF** toggle (default ON); 48 ঘণ্টার বেশি পুরনো message Telegram মুছতে দেয় না
 - **🔍 Zoom view (v2.3)** — Full/Top/Bottom/Left/Right/Center/Window-only, phone-এ screen বড় দেখা যাবে, setting মনে থাকবে
 - **📱 This App (v2.3)** — front app অনুযায়ী menu: Browser (address/tab/back/reload/find/page zoom), Explorer (folder/new/rename/delete/copy-paste), অন্য app-এ window control + click by name
 - **✅ বড় Enter/OK (v2.3)** — main card-এই, আর Type Text/search-এর পর Search/Enter এক tap-এ; Send text + Enter option-ও আছে

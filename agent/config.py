@@ -12,6 +12,7 @@ DEFAULTS = {
     "screenshot_jpeg_quality": 70,
     "live_interval_seconds": 4,
     "zoom_view": "full",
+    "auto_clean_chat": True,
     "scripts_folder": os.path.join(os.path.expanduser("~"), "Scripts"),
     "script_timeout_seconds": 300,
     "apps": [],
