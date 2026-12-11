@@ -1,0 +1,62 @@
+# BulletRemote v1.4 — Telegram দিয়ে PC Control
+
+## যা যা পারবে
+- Inline button menu দিয়ে সব কাজ (slash command টাইপ করতে হবে না)
+- Screenshot এক tap-এ, Live Preview প্রতি ৫-১০ সেকেন্ডে update
+- App খোলা/বন্ধ, process দেখা ও বন্ধ করা
+- Python (.py) / Node (.js) script run করা, result Telegram-এ
+- Browser-এ URL খোলা, folder/file খোলা
+- CPU/RAM/disk status, task log
+- **Telegram থেকেই auto-update** — GitHub থেকে নতুন version নামবে, PC-তে git লাগবে না
+- **Chat cleanup** — update/restart-এর পর আর /start দিলে পুরোনো bot message মুছে নতুন menu আসবে; Settings-এ **🧹 Clean Chat** button-ও আছে
+
+## Setup (একবারই)
+1. Telegram-এ @BotFather দিয়ে bot বানাও, token নাও
+2. @userinfobot থেকে তোমার user ID নাও
+3. PC-তে এই folder-এ terminal খুলে চালাও: `pip install -r requirements.txt`
+4. চালাও: `python main.py` — প্রথমবার token আর user ID চাইবে, বসিয়ে দাও
+5. Telegram-এ bot-কে /start দাও, menu আসবে
+6. PC on হলেই নিজে চালু হতে: `install-startup.bat` একবার run করো (background-এ লুকিয়ে চলবে, window দেখা যাবে না)
+7. Startup বন্ধ করতে: `uninstall-startup.bat`
+
+## Update (Telegram থেকে)
+1. Telegram-এ bot-এর menu থেকে **⬆️ Update** button-এ চাপ দাও (Settings-এর ভেতরেও আছে)
+2. নতুন version থাকলে দেখাবে, confirmation button-এ চাপ দিলেই update শুরু
+3. Agent GitHub repo `pobitradev/bulletremote` (branch `main`) থেকে নতুন code zip নামিয়ে বসিয়ে নিজে restart হবে, restart শেষে Telegram-এ confirmation message আসবে
+4. Already latest হলে সেটাই জানিয়ে দেবে
+
+নিরাপত্তা ব্যবস্থা:
+- `config.json` (token/user ID) আর log file কখনো overwrite হবে না
+- Update-এর আগে পুরোনো code-এর timestamp-সহ backup folder তৈরি হয় (install folder-এর পাশে)
+- Download/extract fail হলে পুরোনো version-ই চলতে থাকে, agent বন্ধ হয় না
+- `requirements.txt` বদলালে নতুন package নিজে install করার চেষ্টা করে
+
+## Chat Cleanup
+- Bot নিজের পাঠানো message-গুলোর ID মনে রাখে (`.bot_messages.json`, PC-তেই থাকে, GitHub-এ যায় না, update-এ overwrite হয় না)
+- Update শেষে restart হলে পুরোনো menu/status message মুছে নতুন feature-সহ fresh menu আসবে; /start দিলেও একই হবে
+- Settings → **🧹 Clean Chat** চাপলেও পুরোনো bot message মুছে নতুন menu আসবে
+- শুধু bot-এর নিজের message মুছবে, তোমার পাঠানো message কখনো না
+
+## Security
+- শুধু তোমার user ID command দিতে পারবে
+- Script run / process kill-এ confirmation button আসবে
+- Token কাউকে দেবে না — token মানেই PC-র চাবি
+
+## সীমাবদ্ধতা
+- PC on + Windows login করা থাকতে হবে (lock screen-এ screenshot আসবে না)
+- Live Preview আসলে ৫-১০ সেকেন্ডের slideshow (Telegram rate limit)
+- **48 ঘণ্টার বেশি পুরোনো message Telegram bot দিয়ে মোছা যায় না** — cleanup-এ সেগুলো থেকে যাবে, হাতে মুছতে হবে
+
+## v1.4 — Full On/Off Control (English)
+You are always in control of the agent. Nothing runs that you cannot see or stop.
+
+**From Telegram:** Settings → **🛑 Stop Agent** → confirm. The bot sends a goodbye message and exits cleanly. It will not respond again until you start it on the PC.
+
+**From the PC (files in this folder):**
+- `START.bat` — start the agent hidden in the background (you will get a "🟢 PC online" Telegram message)
+- `STOP.bat` — stop this folder's agent only (uses `agent.pid`, never kills other Python programs)
+- `STATUS.bat` — shows running/not running, PID, version, and folder path
+- `install-startup.bat` — auto-start ON (hidden, when Windows starts)
+- `uninstall-startup.bat` — auto-start OFF
+
+**How to see where it runs from:** while running, the agent writes `agent.pid` (its process ID) and `status.txt` (version, start time, folder path) in this folder. Both disappear on a clean stop. If `STATUS.bat` says NOT RUNNING, it is not running — no guessing.

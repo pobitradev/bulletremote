@@ -1,0 +1,239 @@
+"""Telegram-triggered auto-update from GitHub (stdlib only, no git needed).
+
+Flow: download repo zip from codeload.github.com -> validate -> timestamped
+backup of the current code folder -> copy new files over (config.json and
+log/task files are never touched) -> pip install if requirements changed ->
+caller restarts the agent. Any failure before the copy step leaves the old
+code running untouched; a failure during copy rolls back from the backup.
+"""
+import json
+import os
+import py_compile
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+import zipfile
+from datetime import datetime
+
+from .config import BASE_DIR
+
+REPO = "pobitradev/bulletremote"
+BRANCH = "main"
+ZIP_URL = f"https://codeload.github.com/{REPO}/zip/refs/heads/{BRANCH}"
+VERSION_URL = f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/VERSION"
+
+VERSION_PATH = os.path.join(BASE_DIR, "VERSION")
+NOTICE_PATH = os.path.join(BASE_DIR, ".update_notice.json")
+
+# Files/dirs in the install folder that an update must never overwrite/delete.
+PRESERVE_NAMES = {"config.json", ".update_notice.json", ".bot_messages.json", "agent.pid", "status.txt"}
+SKIP_DIRS = {"__pycache__", ".git"}
+USER_AGENT = "BulletRemote-Updater"
+
+
+def current_version():
+    try:
+        with open(VERSION_PATH, "r", encoding="utf-8") as f:
+            return f.read().strip() or "1.0"
+    except OSError:
+        return "1.0"
+
+
+def _version_tuple(text):
+    parts = []
+    for piece in str(text).strip().lstrip("vV").split("."):
+        digits = "".join(ch for ch in piece if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts) or (0,)
+
+
+def is_newer(remote, local):
+    return _version_tuple(remote) > _version_tuple(local)
+
+
+def check_remote_version(timeout=15):
+    """Return the VERSION string on GitHub main. Raises on network failure."""
+    req = urllib.request.Request(VERSION_URL, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace").strip()
+
+
+def _download_zip(dest_path, timeout=120):
+    req = urllib.request.Request(ZIP_URL, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as resp, \
+            open(dest_path, "wb") as out:
+        shutil.copyfileobj(resp, out)
+
+
+def _find_repo_root(extract_dir):
+    """codeload zips contain one top folder, e.g. bulletremote-main/."""
+    entries = [os.path.join(extract_dir, e) for e in os.listdir(extract_dir)]
+    dirs = [e for e in entries if os.path.isdir(e)]
+    root = dirs[0] if len(dirs) == 1 else extract_dir
+    if not os.path.isfile(os.path.join(root, "main.py")):
+        raise ValueError("Downloaded zip has no main.py — update aborted.")
+    return root
+
+
+def _validate_python_files(root):
+    """Compile-check every .py in the download BEFORE touching live code."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for name in filenames:
+            if name.endswith(".py"):
+                path = os.path.join(dirpath, name)
+                py_compile.compile(
+                    path,
+                    cfile=os.path.join(tempfile.gettempdir(),
+                                       "bulletremote_check.pyc"),
+                    doraise=True,
+                )
+
+
+def _read_bytes(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def _make_backup():
+    """Timestamped copy of the current code folder, next to the install.
+
+    config.json and logs are excluded on purpose: they stay in place during
+    the update, and excluding them avoids extra copies of the bot token.
+    """
+    parent = os.path.dirname(BASE_DIR.rstrip(os.sep)) or "."
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = os.path.join(
+        parent, f"{os.path.basename(BASE_DIR.rstrip(os.sep))}-backup-{stamp}")
+
+    def ignore(_dir, names):
+        return [n for n in names
+                if n in SKIP_DIRS or n in PRESERVE_NAMES or n.endswith(".log")]
+
+    shutil.copytree(BASE_DIR, backup, ignore=ignore)
+    return backup
+
+
+def _copy_over(src_root, dest_root):
+    for dirpath, dirnames, filenames in os.walk(src_root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        rel = os.path.relpath(dirpath, src_root)
+        target_dir = dest_root if rel == "." else os.path.join(dest_root, rel)
+        os.makedirs(target_dir, exist_ok=True)
+        for name in filenames:
+            if name in PRESERVE_NAMES or name.endswith(".log"):
+                continue  # never overwrite config / logs, even if in repo
+            shutil.copy2(os.path.join(dirpath, name),
+                         os.path.join(target_dir, name))
+
+
+def _pip_install():
+    """Best effort: install requirements with the same Python. Returns (ok, tail)."""
+    req = os.path.join(BASE_DIR, "requirements.txt")
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-r", req],
+            capture_output=True, text=True, timeout=600, cwd=BASE_DIR,
+        )
+        tail = (proc.stdout + proc.stderr).strip()[-500:]
+        return proc.returncode == 0, tail
+    except Exception as e:  # pip missing, timeout, etc. - never fatal here
+        return False, str(e)
+
+
+def perform_update():
+    """Download + install the latest code. Returns a result dict.
+
+    Raises on failure; in that case the old code is left running (download /
+    validation failures happen before anything is touched, copy failures
+    roll back from the timestamped backup).
+    """
+    old_version = current_version()
+    tmp = tempfile.mkdtemp(prefix="bulletremote-update-")
+    backup = None
+    try:
+        zip_path = os.path.join(tmp, "bulletremote.zip")
+        _download_zip(zip_path)
+        extract_dir = os.path.join(tmp, "extracted")
+        with zipfile.ZipFile(zip_path) as zf:
+            # Guard against path traversal in a malicious/corrupt zip.
+            for member in zf.namelist():
+                dest = os.path.abspath(os.path.join(extract_dir, member))
+                if not dest.startswith(os.path.abspath(extract_dir) + os.sep):
+                    raise ValueError("Zip contains an unsafe path — update aborted.")
+            zf.extractall(extract_dir)
+
+        root = _find_repo_root(extract_dir)
+        new_version = (_read_bytes(os.path.join(root, "VERSION")) or b"") \
+            .decode("utf-8", errors="replace").strip() or "?"
+        _validate_python_files(root)
+
+        old_req = _read_bytes(os.path.join(BASE_DIR, "requirements.txt"))
+        new_req = _read_bytes(os.path.join(root, "requirements.txt"))
+        requirements_changed = new_req is not None and new_req != old_req
+
+        backup = _make_backup()
+        try:
+            _copy_over(root, BASE_DIR)
+        except Exception:
+            _copy_over(backup, BASE_DIR)  # rollback to previous code
+            raise
+
+        pip_ok, pip_tail = (True, "")
+        if requirements_changed:
+            pip_ok, pip_tail = _pip_install()
+
+        return {
+            "old_version": old_version,
+            "new_version": new_version,
+            "backup": backup,
+            "requirements_changed": requirements_changed,
+            "pip_ok": pip_ok,
+            "pip_tail": pip_tail,
+        }
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def write_update_notice(chat_id, old_version, new_version):
+    """Remember where to send the 'update done' message after restart."""
+    try:
+        with open(NOTICE_PATH, "w", encoding="utf-8") as f:
+            json.dump({"chat_id": chat_id, "old_version": old_version,
+                       "new_version": new_version}, f)
+    except OSError:
+        pass
+
+
+def pop_update_notice():
+    try:
+        with open(NOTICE_PATH, "r", encoding="utf-8") as f:
+            notice = json.load(f)
+        os.remove(NOTICE_PATH)
+        return notice
+    except (OSError, ValueError):
+        return None
+
+
+def restart_agent():
+    """Start a fresh copy of the agent, then exit this process.
+
+    subprocess + exit is used instead of os.execv because execv is unreliable
+    for pythonw/background processes on Windows.
+    """
+    main_py = os.path.join(BASE_DIR, "main.py")
+    kwargs = {"cwd": BASE_DIR, "close_fds": True}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
+    else:
+        kwargs["start_new_session"] = True
+    subprocess.Popen([sys.executable, main_py], **kwargs)
+    os._exit(0)

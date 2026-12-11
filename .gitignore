@@ -1,0 +1,17 @@
+# Secrets / local state - never commit
+config.json
+.update_notice.json
+.bot_messages.json
+agent.pid
+status.txt
+.env
+
+# Logs / task files
+*.log
+
+# Python
+__pycache__/
+*.pyc
+
+# Update backups
+*-backup-*/
