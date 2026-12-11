@@ -4,22 +4,28 @@ FULL-SCREEN scan via direct UI Automation (agent/uia.py, comtypes):
 every visible top-level window - foreground, popups/dialogs/
 notifications (e.g. Chrome's "Restore pages?" bubble with its
 cross), other open windows and the taskbar. Elements are merged,
-deduped by rect+name, prioritized foreground + popups first. The
-screenshot gets a numbered badge on each element and the card shows
-matching number buttons below: tap a number = tap that spot on the
-PC (its window is brought to the front first if needed), then the
-screen is re-scanned automatically. Like touching a phone screen.
+deduped by rect+name, prioritized foreground + popups first.
+
+v3.0 simplified UI (Pobitra's order): NO long name list. The
+screenshot carries a number badge on every tappable spot; below it
+only the 10 most-likely-needed spots are buttons (ranked by keyword:
+sign up / log in / search / address / submit / next / close... plus
+foreground priority), with Next/More paging through the ranked list.
+Any other spot: the user just TYPES its number as a message
+(e.g. 22) and that spot gets tapped, then the screen re-scans.
 
 deps.py auto-installs comtypes if missing.
 """
+import re
 import time
 
 from . import input_control, uia, window_control
 
 HAS_UIA = uia.HAS_UIA
 
-PAGE_SIZE = 24          # elements (markers) per scan page
-_MAX_TOTAL = PAGE_SIZE * 4   # 96 across all windows
+PAGE_SIZE = 24          # legacy page size (kept for compatibility)
+TOP_SIZE = 10           # smart-priority buttons shown in front (v3.0)
+_MAX_TOTAL = 96         # across all windows
 
 # Fallback names for unnamed-but-clickable elements (e.g. icon buttons).
 _TYPE_NAMES = {
@@ -172,6 +178,72 @@ def cached():
 
 def window_title():
     return _window_title
+
+
+# --- v3.0: smart-priority ranking for the 10 front buttons ---
+# (pattern, weight): things a remote user most likely needs next.
+_KEYWORD_WEIGHTS = [
+    (r"sign\s*up|create account|register|join", 100),
+    (r"log\s*in|sign\s*in", 100),
+    (r"search", 95),
+    (r"address|url|omnibox", 90),
+    (r"submit|send|post|publish", 85),
+    (r"next|continue|proceed|get started", 85),
+    (r"close|dismiss|cancel|no thanks|skip", 80),
+    (r"^(ok|yes|allow|accept|agree|done|save|apply|confirm)$", 80),
+    (r"email|e-mail|username|user name|phone|mobile", 75),
+    (r"password", 75),
+    (r"download|install|update now", 70),
+    (r"play|watch|open|launch|start", 65),
+    (r"buy|checkout|pay|order|add to cart", 65),
+    (r"back|previous", 55),
+    (r"menu|settings|more options", 45),
+]
+_KEYWORD_RES = [(re.compile(p, re.IGNORECASE), w)
+                for p, w in _KEYWORD_WEIGHTS]
+_GENERIC_NAMES = {"button", "link", "text field", "dropdown",
+                  "checkbox", "option", "menu item", "tab", "item"}
+
+
+def priority_score(item):
+    """Higher = more likely needed. Keyword + foreground + field."""
+    name = (item.get("name_raw") or item.get("name") or "").strip()
+    score = 0
+    for pattern, weight in _KEYWORD_RES:
+        if pattern.search(name):
+            score = max(score, weight)
+    # Foreground first, then popups; taskbar/desktop last.
+    score += {0: 40, 1: 30, 2: 10, 3: -20}.get(item.get("priority", 2), 0)
+    if item.get("is_field"):
+        score += 15  # fields are usually the next step (search/login)
+    if not name or name.lower() in _GENERIC_NAMES:
+        score -= 25  # unnamed icon buttons are a guess, rank them low
+    if item.get("type") in ("Button", "Hyperlink", "Edit"):
+        score += 5
+    return score
+
+
+def ranked_indices():
+    """Cache indices sorted most-likely-needed first (stable)."""
+    return sorted(range(len(_cache)),
+                  key=lambda i: (-priority_score(_cache[i]), i))
+
+
+def top_page_count():
+    return max(1, (len(_cache) + TOP_SIZE - 1) // TOP_SIZE)
+
+
+def top_items(page=0):
+    """[(global_index, marker_number, item), ...] - the 10 front buttons.
+
+    Marker numbers are global (index + 1) and match the badges drawn
+    on the screenshot, so typing that number taps the same spot.
+    """
+    page = max(0, min(page, top_page_count() - 1))
+    ranked = ranked_indices()
+    start = page * TOP_SIZE
+    return [(i, i + 1, _cache[i])
+            for i in ranked[start:start + TOP_SIZE]]
 
 
 def page_count():

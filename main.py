@@ -1,4 +1,4 @@
-"""BulletRemote v2.9 - Telegram-controlled Windows PC remote agent.
+"""BulletRemote v3.0 - Telegram-controlled Windows PC remote agent.
 
 First run: console setup wizard (bot token + your Telegram user ID).
 After setup: runs quietly in background (use run-hidden.vbs / Startup).
@@ -64,6 +64,14 @@ async def _post_init(app):
         BotCommand("menu", "Show the main menu"),
     ])
     tasks.log(f"BulletRemote v{updater.current_version()} agent started")
+    # ONE master folder (v3.0): delete old BulletRemote-v* version
+    # folders left on the Desktop by older installers.
+    cleaned = updater.cleanup_old_version_folders()
+    if cleaned:
+        tasks.log(f"Cleaned old version folders: {', '.join(cleaned)}")
+    clean_note = (f"\n🧹 Removed {len(cleaned)} old version folder(s) "
+                  "from Desktop — only this master folder remains."
+                  if cleaned else "")
     notice = updater.pop_update_notice()
     if notice:
         try:
@@ -78,7 +86,8 @@ async def _post_init(app):
                 f"🎉 Update complete! BulletRemote is now "
                 f"<b>v{updater.current_version()}</b> "
                 f"(previously v{notice.get('old_version', '?')}).\n"
-                "🔴 Live screen on top, new controls below 👇")
+                "🔴 Live screen on top, new controls below 👇"
+                + clean_note)
         except Exception as e:
             tasks.log(f"Could not send update notice: {e}")
         handlers.start_dep_check(app.bot, notice["chat_id"])
@@ -92,7 +101,8 @@ async def _post_init(app):
                     app.bot, chat_id,
                     f"🟢 PC online — BulletRemote "
                     f"v{updater.current_version()} is running\n"
-                    "🔴 Live screen on top, control below 👇")
+                    "🔴 Live screen on top, control below 👇"
+                    + clean_note)
             except Exception as e:
                 tasks.log(f"Could not send startup message: {e}")
             handlers.start_dep_check(app.bot, chat_id)

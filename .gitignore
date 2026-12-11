@@ -13,7 +13,8 @@ status.txt
 __pycache__/
 *.pyc
 
-# Update backups
+# Update backups (inside master folder, v3.0)
+.backup/
 *-backup-*/
 
 # Project-local packages (installed on the PC)

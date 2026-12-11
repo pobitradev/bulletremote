@@ -60,6 +60,20 @@ def _auto_clean(cfg):
     return bool(cfg.get("auto_clean_chat", True))
 
 
+def _live_on():
+    """Live auto-refresh ON/OFF (v3.0 toggle, remembered in config)."""
+    return bool((_cfg or {}).get("live_on", True))
+
+
+def _main_markup():
+    return menus.main_card(_live_on())
+
+
+def _settings_markup():
+    return menus.settings_menu(_interval(_cfg), _auto_clean(_cfg),
+                               _live_on())
+
+
 def _zoom(cfg):
     view = cfg.get("zoom_view", "full")
     return view if view in screenshot.ZOOM_VIEWS else "full"
@@ -77,9 +91,15 @@ def _main_caption(cfg):
             front += f" — {_esc(title)}"
     zoom = _zoom(cfg)
     zoom_note = "" if zoom == "full" else f" · 🔍 Zoom: {zoom}"
-    return (f"🔴 <b>LIVE</b> · BulletRemote v{updater.current_version()} · "
+    if _live_on():
+        return (f"🔴 <b>LIVE</b> · BulletRemote v{updater.current_version()} · "
+                f"{datetime.now():%I:%M:%S %p}{front}\n"
+                f"Refresh {_interval(cfg)}s{zoom_note}. Control below 👇")
+    return (f"📸 <b>SCREENSHOT mode</b> · BulletRemote "
+            f"v{updater.current_version()} · "
             f"{datetime.now():%I:%M:%S %p}{front}\n"
-            f"Refresh {_interval(cfg)}s{zoom_note}. Control below 👇")
+            f"Live is OFF{zoom_note}. Tap 📸 SS for a fresh screen; "
+            "after every click a new screenshot comes automatically 👇")
 
 
 async def _capture(cfg):
@@ -204,10 +224,14 @@ def _ensure_loop(bot, chat_id):
 
 
 async def send_live_card(bot, chat_id, caption=None):
-    """Send a fresh live card and start its refresh loop."""
+    """Send a fresh live card and start its refresh loop (if Live ON)."""
     _stop_card(chat_id)
     caption = caption or _main_caption(_cfg)
-    markup = menus.main_card()
+    if not _live_on():
+        caption = caption.replace(
+            "Live screen on top",
+            "Screenshot mode (Live OFF) — tap 📸 SS for a fresh screen")
+    markup = _main_markup()
     try:
         data, digest = await _capture(_cfg)
         msg = await bot.send_photo(
@@ -223,8 +247,8 @@ async def send_live_card(bot, chat_id, caption=None):
     message_store.track_message(msg)
     _cards[chat_id] = {"message_id": msg.message_id, "task": None,
                        "hash": digest, "caption": caption,
-                       "markup": markup, "live": True,
-                       "main_view": caption.startswith("🔴"),
+                       "markup": markup, "live": _live_on(),
+                       "main_view": caption.startswith(("🔴", "📸")),
                        "cleanup_task": asyncio.create_task(
                            _cleanup_loop(bot, chat_id))}
     _ensure_loop(bot, chat_id)
@@ -238,7 +262,8 @@ async def _show(bot, chat_id, caption, markup):
         return await send_live_card(bot, chat_id, caption)
     state["caption"] = caption[:1024]
     state["markup"] = markup
-    state["main_view"] = caption.startswith("🔴 <b>LIVE</b>")
+    state["main_view"] = caption.startswith(("🔴 <b>LIVE</b>",
+                                              "📸 <b>SCREENSHOT"))
     try:
         await bot.edit_message_caption(
             chat_id=chat_id, message_id=state["message_id"],
@@ -415,7 +440,7 @@ def register(app, cfg):
                         "🎯 <b>Smart Scan</b>\n📦 Installing its package "
                         "(comtypes) automatically - progress below, "
                         "then the scan continues by itself...",
-                        menus.main_card())
+                        _main_markup())
             ok, result = await ensure_deps(bot, chat_id, only=["comtypes"])
             if not ok or not smart_scan.HAS_UIA:
                 if state:
@@ -439,12 +464,15 @@ def register(app, cfg):
                         menus.scan_fail_menu())
             _post_action_refresh(bot, chat_id, delay=1)
             return
-        pages = smart_scan.page_count()
+        pages = smart_scan.top_page_count()
         page = max(0, min(page, pages - 1))
         context.user_data["scan_page"] = page
-        items = smart_scan.page_items(page)
-        markers = [(num, it["center"][0], it["center"][1], it["is_field"])
-                   for _idx, num, it in items]
+        items = smart_scan.top_items(page)
+        # Badges for EVERY spot, numbered globally (1..N): typing a
+        # number taps that exact spot, buttons show only the top 10.
+        markers = [(i + 1, it["center"][0], it["center"][1],
+                    it["is_field"])
+                   for i, it in enumerate(elements)]
         try:
             data = await asyncio.to_thread(
                 screenshot.capture_scan_frame, markers)
@@ -456,11 +484,13 @@ def register(app, cfg):
                         f"({_esc(e)}). Is the PC locked?",
                         menus.scan_fail_menu())
             return
-        caption = (f"🎯 <b>Smart Scan</b> — tap a number below, it gets "
-                   f"tapped on the PC 👆\n"
+        caption = (f"🎯 <b>Smart Scan</b> — {len(elements)} tappable "
+                   f"spots 👆\n"
+                   "⭐ Below: the 10 most likely needed. "
+                   "Any other spot: just <b>type its number</b> "
+                   f"(e.g. <b>22</b>) and send — it gets tapped.\n"
                    f"🖥️ {_esc(title or 'Full screen')} · "
-                   f"Page {page + 1}/{pages} · "
-                   f"{len(elements)} tappable spots\n"
+                   f"Top list {page + 1}/{pages}\n"
                    "🟡 button/link · 🔵 text field (tap, then type)")
         if note:
             caption = note + "\n" + caption
@@ -495,7 +525,7 @@ def register(app, cfg):
                 _cards[chat_id] = {"message_id": msg.message_id,
                                    "task": None, "hash": None,
                                    "caption": caption[:1024],
-                                   "markup": markup, "live": True,
+                                   "markup": markup, "live": _live_on(),
                                    "main_view": False, "scan": True}
                 _ensure_loop(bot, chat_id)
         except RetryAfter as e:
@@ -503,7 +533,32 @@ def register(app, cfg):
         except TelegramError:
             pass
         tasks.log(f"Smart Scan: {len(elements)} elements, "
-                  f"page {page + 1}/{pages}, window: {title}")
+                  f"top list {page + 1}/{pages}, window: {title}")
+
+    async def _scan_tap(bot, chat_id, context, idx):
+        """Tap scan element idx (button or typed number), then re-scan."""
+        item = await asyncio.to_thread(smart_scan.click_cached, idx)
+        tasks.log(f"Smart Scan tap #{idx + 1}: {item['name']} "
+                  f"({item['type']})")
+        if item["is_field"]:
+            state = _cards.get(chat_id)
+            if state:
+                state["scan"] = False
+            context.user_data["awaiting"] = "type"
+            await _show(
+                bot, chat_id,
+                f"⌨️ <b>{_esc(item['name'])}</b> selected 👆\n"
+                "Now send your text here in a message — it will "
+                "be typed into that field. Then tap the big "
+                "✅ Search / Enter button to submit.",
+                menus.type_menu())
+            _post_action_refresh(bot, chat_id, delay=1)
+        else:
+            await asyncio.sleep(2)  # let the page react
+            await _show_scan(
+                bot, chat_id, context, page=0,
+                note=f"👆 Tapped <b>{_esc(item['name'])}</b> — "
+                     "fresh scan 👇")
 
     async def on_callback(update, context):
         if not await _guard(cfg, update):
@@ -527,7 +582,7 @@ def register(app, cfg):
             _cards[chat_id] = {"message_id": q.message.message_id,
                                "task": None, "hash": None,
                                "caption": _main_caption(cfg),
-                               "markup": menus.main_card(), "live": True}
+                               "markup": _main_markup(), "live": _live_on()}
             _ensure_loop(bot, chat_id)
 
         # Leaving Smart Scan for any other menu resumes the live photo.
@@ -539,32 +594,41 @@ def register(app, cfg):
 
         try:
             if data == "menu":
-                await _show(bot, chat_id, _main_caption(cfg), menus.main_card())
+                await _show(bot, chat_id, _main_caption(cfg), _main_markup())
 
-            elif data == "refresh":
+            elif data in ("refresh", "ss"):
+                # 📸 SS: fresh screenshot on demand. Does NOT change
+                # the Live on/off setting.
                 state = _cards.get(chat_id)
-                if state:
-                    state["live"] = True
-                    _ensure_loop(bot, chat_id)
-                    await _show(bot, chat_id, _main_caption(cfg),
-                                menus.main_card())
+                if state and state.get("scan"):
+                    state["scan"] = False
+                await _show(bot, chat_id, _main_caption(cfg),
+                            _main_markup())
                 await _edit_card_photo(bot, chat_id, force=True)
 
-            elif data == "start_live":
-                await send_live_card(bot, chat_id)
-                tasks.log("Live card start")
-
-            elif data == "stop_live":
+            elif data in ("live_toggle", "start_live", "stop_live"):
+                # 🔴/⚪ Live on/off (v3.0). OFF = screenshot-only mode:
+                # no auto-refresh, SS button + a fresh screenshot
+                # after every click action.
+                if data == "start_live":
+                    cfg["live_on"] = True
+                elif data == "stop_live":
+                    cfg["live_on"] = False
+                else:
+                    cfg["live_on"] = not _live_on()
+                save_config(cfg)
                 state = _cards.get(chat_id)
                 if state:
-                    state["live"] = False
-                    if state.get("task"):
+                    state["live"] = _live_on()
+                    if _live_on():
+                        _ensure_loop(bot, chat_id)
+                    elif state.get("task"):
                         state["task"].cancel()
                         state["task"] = None
-                await _show(bot, chat_id,
-                            "⏹ <b>Live stopped.</b> Tap Start Live anytime.",
-                            menus.stopped_card())
-                tasks.log("Live card stop")
+                tasks.log(f"Live {'ON' if _live_on() else 'OFF'}")
+                await _show(bot, chat_id, _main_caption(cfg),
+                            _main_markup())
+                await _edit_card_photo(bot, chat_id, force=True)
 
             # ---------------- v2.3: Enter / Zoom / More / This App ----
             elif data == "enter_ok":
@@ -572,7 +636,7 @@ def register(app, cfg):
                 tasks.log("Enter/OK pressed")
                 await _show(bot, chat_id,
                             "✅ <b>Enter pressed</b> — watch the screen 👆",
-                            menus.main_card())
+                            _main_markup())
                 _post_action_refresh(bot, chat_id, delay=1)
 
             # ---------------- v2.4: Smart Scan ----------------
@@ -585,42 +649,20 @@ def register(app, cfg):
                                  rescan=False)
 
             elif data.startswith("scan_tap:"):
-                idx = int(data.split(":")[1])
-                item = await asyncio.to_thread(
-                    smart_scan.click_cached, idx)
-                tasks.log(f"Smart Scan tap: {item['name']} "
-                          f"({item['type']})")
-                if item["is_field"]:
-                    state = _cards.get(chat_id)
-                    if state:
-                        state["scan"] = False
-                    context.user_data["awaiting"] = "type"
-                    await _show(
-                        bot, chat_id,
-                        f"⌨️ <b>{_esc(item['name'])}</b> selected 👆\n"
-                        "Now send your text here in a message — it will "
-                        "be typed into that field. Then tap the big "
-                        "✅ Search / Enter button to submit.",
-                        menus.type_menu())
-                    _post_action_refresh(bot, chat_id, delay=1)
-                else:
-                    await asyncio.sleep(2)  # let the page react
-                    await _show_scan(
-                        bot, chat_id, context, page=0,
-                        note=f"👆 Tapped <b>{_esc(item['name'])}</b> — "
-                             "fresh scan 👇")
+                await _scan_tap(bot, chat_id, context,
+                                int(data.split(":")[1]))
 
             elif data == "scan_exit":
                 state = _cards.get(chat_id)
                 if state:
                     state["scan"] = False
                 await _show(bot, chat_id, _main_caption(cfg),
-                            menus.main_card())
+                            _main_markup())
                 await _edit_card_photo(bot, chat_id, force=True)
 
             elif data == "more":
                 await _show(bot, chat_id, "➕ <b>More</b> — pick an option:",
-                            menus.more_menu())
+                            menus.more_menu(_live_on()))
 
             elif data == "zoom_menu":
                 await _show(bot, chat_id,
@@ -674,22 +716,98 @@ def register(app, cfg):
                             "Tap ✅ Search / Enter when ready.",
                             menus.type_menu())
 
-            # ---------------- Apps (one tap open) ----------------
-            elif data == "apps":
-                apps = await asyncio.to_thread(apps_detect.detect_apps, cfg)
+            # ---------------- Apps (one tap open, v3.0 scan) ----------------
+            elif data in ("apps", "apps_refresh") or \
+                    data.startswith("apps_page:"):
+                refresh = data == "apps_refresh"
+                page = int(data.split(":")[1]) \
+                    if data.startswith("apps_page:") else 0
+                apps = await asyncio.to_thread(
+                    apps_detect.scan_apps, cfg, refresh)
                 for a in apps:
                     a["running"] = bool(a.get("process_name")) and \
                         system_info.is_running(a["process_name"])
                 context.user_data["apps"] = apps
+                pages = max(1, (len(apps) + menus.APPS_PAGE_SIZE - 1)
+                            // menus.APPS_PAGE_SIZE)
+                page = max(0, min(page, pages - 1))
                 if not apps:
                     await _show(bot, chat_id,
-                                "🚀 <b>Apps</b>\nNo known apps found on this PC.",
-                                menus.main_card())
+                                "🚀 <b>Apps</b>\nNo apps found on this PC. "
+                                "Tap Refresh Apps to scan again.",
+                                _main_markup())
                 else:
+                    note = "🔄 Re-scanned the PC. " if refresh else ""
+                    await _show(
+                        bot, chat_id,
+                        f"🚀 <b>Apps</b> — {note}{len(apps)} apps found "
+                        f"(Start Menu + Desktop), page {page + 1}/{pages}.\n"
+                        "One tap opens it. 🟢 = already running.\n"
+                        "New app installed? Tap 🔄 Refresh Apps.",
+                        menus.apps_menu(apps, page, pages))
+
+            elif data in ("projects", "projects_refresh") or \
+                    data.startswith("projects_page:"):
+                refresh = data == "projects_refresh"
+                page = int(data.split(":")[1]) \
+                    if data.startswith("projects_page:") else 0
+                projects = await asyncio.to_thread(
+                    apps_detect.scan_python_projects, cfg, refresh)
+                context.user_data["projects"] = projects
+                pages = max(1, (len(projects)
+                                + menus.PROJECTS_PAGE_SIZE - 1)
+                            // menus.PROJECTS_PAGE_SIZE)
+                page = max(0, min(page, pages - 1))
+                if not projects:
+                    await _show(
+                        bot, chat_id,
+                        "🐍 <b>Python Projects</b>\nNo project folders "
+                        "with .py files found on Desktop / Documents / "
+                        "home. Tap 🔄 Refresh Projects after adding one.",
+                        menus.projects_menu([], 0, 1))
+                else:
+                    note = "🔄 Re-scanned. " if refresh else ""
+                    await _show(
+                        bot, chat_id,
+                        f"🐍 <b>Python Projects</b> — {note}"
+                        f"{len(projects)} found, page {page + 1}/{pages}.\n"
+                        "Tap a project to run it (main.py first). "
+                        "It runs in background; result arrives here.",
+                        menus.projects_menu(projects, page, pages))
+
+            elif data.startswith("project:"):
+                proj = context.user_data["projects"][
+                    int(data.split(":")[1])]
+
+                async def _project_done(sid, lbl, code, dur, out):
+                    status = "✅" if code == 0 else "❌"
+                    message_store.track_message(await chat.send_message(
+                        f"{status} <b>{_esc(lbl)}</b> finished\n"
+                        f"Exit code: {code} · Time: {dur:.1f}s\n\n"
+                        f"<pre>{_esc(out)}</pre>", parse_mode="HTML"))
+                    _post_action_refresh(bot, chat_id, delay=1)
+
+                try:
+                    sid = await tasks.start_script(
+                        proj["folder"], proj["entry"],
+                        f"{proj['name']} ({proj['entry']})",
+                        int(cfg.get("script_timeout_seconds", 300)),
+                        _project_done)
+                    tasks.log(f"Python project run: {proj['name']} "
+                              f"({proj['entry']}) #{sid}")
+                    await _show(
+                        bot, chat_id,
+                        f"🐍 <b>{_esc(proj['name'])}</b> running "
+                        f"(<code>{_esc(proj['entry'])}</code>, #{sid}).\n"
+                        "Menus and screen keep working. Stop it: "
+                        "More → Scripts → Running Scripts.",
+                        _main_markup())
+                    _post_action_refresh(bot, chat_id, delay=2)
+                except Exception as e:
                     await _show(bot, chat_id,
-                                "🚀 <b>Apps</b> — one tap opens it.\n"
-                                "🟢 = already running",
-                                menus.apps_menu(apps))
+                                f"❌ Could not run "
+                                f"<b>{_esc(proj['name'])}</b>: {_esc(e)}",
+                                _main_markup())
 
             elif data.startswith("app:"):
                 a = context.user_data["apps"][int(data.split(":")[1])]
@@ -698,12 +816,12 @@ def register(app, cfg):
                     tasks.log(f"App open: {a['name']}")
                     await _show(bot, chat_id,
                                 f"✅ <b>{_esc(a['name'])}</b> opening... "
-                                "watch the screen 👆", menus.main_card())
+                                "watch the screen 👆", _main_markup())
                     _post_action_refresh(bot, chat_id)
                 except Exception as e:
                     await _show(bot, chat_id,
                                 f"❌ {_esc(a['name'])} could not be opened: {_esc(e)}",
-                                menus.main_card())
+                                _main_markup())
 
             elif data == "apps_close":
                 apps = context.user_data.get("apps", [])
@@ -726,7 +844,7 @@ def register(app, cfg):
                 tasks.log(f"App close: {a['name']} ({n} process)")
                 await _show(bot, chat_id,
                             f"⏹ <b>{_esc(a['name'])}</b> closed ({n} process).",
-                            menus.main_card())
+                            _main_markup())
                 _post_action_refresh(bot, chat_id)
 
             # ---------------- Scripts ----------------
@@ -738,7 +856,7 @@ def register(app, cfg):
                         bot, chat_id,
                         "🐍 <b>Scripts</b>\nNo .py / .js / .bat files found in "
                         f"<code>{_esc(cfg.get('scripts_folder'))}</code> or Desktop.",
-                        menus.main_card())
+                        _main_markup())
                 else:
                     await _show(bot, chat_id,
                                 "🐍 <b>Scripts</b> — tap to run:",
@@ -774,12 +892,12 @@ def register(app, cfg):
                                 f"(#{sid}).\nMenus and live screen keep working. "
                                 "Result will arrive here when done.\n"
                                 "Stop it anytime: Scripts → Running Scripts.",
-                                menus.main_card())
+                                _main_markup())
                     _post_action_refresh(bot, chat_id, delay=2)
                 except Exception as e:
                     await _show(bot, chat_id,
                                 f"❌ Could not start <b>{_esc(label)}</b>: {_esc(e)}",
-                                menus.main_card())
+                                _main_markup())
 
             elif data == "scripts_running":
                 running = tasks.list_running()
@@ -809,7 +927,7 @@ def register(app, cfg):
                 tasks.log(f"Browser open: {url}")
                 await _show(bot, chat_id,
                             f"🌐 Opening <b>{_esc(url)}</b>... watch the screen 👆",
-                            menus.main_card())
+                            _main_markup())
                 _post_action_refresh(bot, chat_id, delay=3)
 
             elif data == "url_custom":
@@ -817,7 +935,7 @@ def register(app, cfg):
                 await _show(bot, chat_id,
                             "🔗 Send the URL in a message now "
                             "(e.g. youtube.com) and I will open it.",
-                            menus.main_card())
+                            _main_markup())
 
             # ---------------- Type text / keys / mouse ----------------
             elif data == "type_text":
@@ -956,7 +1074,7 @@ def register(app, cfg):
                 tasks.log(f"Window to front: {title}")
                 await _show(bot, chat_id,
                             f"🪟 <b>{_esc(title)}</b> brought to front 👆",
-                            menus.main_card())
+                            _main_markup())
                 _post_action_refresh(bot, chat_id, delay=1)
 
             elif data == "win_min":
@@ -965,7 +1083,7 @@ def register(app, cfg):
                 tasks.log(f"Window minimize: {title}")
                 await _show(bot, chat_id,
                             f"➖ Minimized <b>{_esc(title)}</b>",
-                            menus.main_card())
+                            _main_markup())
                 _post_action_refresh(bot, chat_id, delay=1)
 
             elif data == "win_max":
@@ -974,7 +1092,7 @@ def register(app, cfg):
                 tasks.log(f"Window {'maximize' if maximized else 'restore'}: {title}")
                 await _show(bot, chat_id,
                             f"{'🗖 Maximized' if maximized else '🗗 Restored'} "
-                            f"<b>{_esc(title)}</b>", menus.main_card())
+                            f"<b>{_esc(title)}</b>", _main_markup())
                 _post_action_refresh(bot, chat_id, delay=1)
 
             elif data == "win_close_ask":
@@ -992,13 +1110,13 @@ def register(app, cfg):
                 tasks.log(f"Window close: {title}")
                 await _show(bot, chat_id,
                             f"✖️ Closing <b>{_esc(title)}</b>...",
-                            menus.main_card())
+                            _main_markup())
                 _post_action_refresh(bot, chat_id, delay=1)
 
             elif data == "win_desktop":
                 await asyncio.to_thread(input_control.hotkey, "win", "d")
                 await _show(bot, chat_id, "🖥️ Desktop shown 👆",
-                            menus.main_card())
+                            _main_markup())
                 _post_action_refresh(bot, chat_id, delay=1)
 
             elif data == "win_taskview":
@@ -1006,7 +1124,7 @@ def register(app, cfg):
                 await _show(bot, chat_id,
                             "🗂️ Task View open — use D-Pad arrows + Enter "
                             "in Keys, or tap Windows again.",
-                            menus.main_card())
+                            _main_markup())
                 _post_action_refresh(bot, chat_id, delay=1)
 
             # ---------------- Navigation paths ----------------
@@ -1055,12 +1173,12 @@ def register(app, cfg):
                     killed = await asyncio.to_thread(system_info.kill_process, pid)
                     tasks.log(f"Process kill: {killed} PID {pid}")
                     await _show(bot, chat_id, f"⏹ {_esc(killed)} closed.",
-                                menus.main_card())
+                                _main_markup())
                     _post_action_refresh(bot, chat_id, delay=1)
                 except Exception as e:
                     await _show(bot, chat_id,
                                 f"❌ Could not close it: {_esc(e)}",
-                                menus.main_card())
+                                _main_markup())
 
             elif data == "files":
                 labels = [f["name"] for f in cfg.get("files", [])]
@@ -1075,12 +1193,12 @@ def register(app, cfg):
                     tasks.log(f"File/folder open: {f['name']}")
                     await _show(bot, chat_id,
                                 f"📁 <b>{_esc(f['name'])}</b> opening... 👆",
-                                menus.main_card())
+                                _main_markup())
                     _post_action_refresh(bot, chat_id)
                 except Exception as e:
                     await _show(bot, chat_id,
                                 f"❌ Could not open it: {_esc(e)}",
-                                menus.main_card())
+                                _main_markup())
 
             elif data == "log":
                 await _show(bot, chat_id,
@@ -1134,7 +1252,7 @@ def register(app, cfg):
                             f"{'ON' if _auto_clean(cfg) else 'OFF'}\n"
                             f"Scripts folder: <code>{_esc(cfg.get('scripts_folder'))}</code>\n"
                             f"Packages: {pkg_lines}",
-                            menus.settings_menu(_interval(cfg), _auto_clean(cfg)))
+                            _settings_markup())
 
             elif data == "fix_packages":
                 missing = await asyncio.to_thread(deps.missing_packages)
@@ -1143,7 +1261,7 @@ def register(app, cfg):
                                 "📦 <b>Packages</b>\n✅ Everything is "
                                 "installed - Smart Scan and Click by "
                                 "Name are ready 🎯👆",
-                                menus.settings_menu(_interval(cfg), _auto_clean(cfg)))
+                                _settings_markup())
                 else:
                     names = ", ".join(n for n, _ in missing)
                     await _show(bot, chat_id,
@@ -1151,7 +1269,7 @@ def register(app, cfg):
                                 f"Installing: <b>{_esc(names)}</b>\n"
                                 "Progress messages below - this can "
                                 "take a minute...",
-                                menus.settings_menu(_interval(cfg), _auto_clean(cfg)))
+                                _settings_markup())
                     ok, result = await ensure_deps(bot, chat_id)
                     if ok:
                         await _show(
@@ -1159,7 +1277,7 @@ def register(app, cfg):
                             "📦 <b>Packages fixed</b> ✅\n"
                             f"Installed: {_esc(', '.join(result['installed']))}\n"
                             "Smart Scan and Click by Name are ready 🎯👆",
-                            menus.settings_menu(_interval(cfg), _auto_clean(cfg)))
+                            _settings_markup())
                     else:
                         await _show(
                             bot, chat_id,
@@ -1180,7 +1298,7 @@ def register(app, cfg):
                 tasks.log(f"Live interval set to {_interval(cfg)}s")
                 await _show(bot, chat_id,
                             f"✅ Live refresh set to <b>{_interval(cfg)}s</b>.",
-                            menus.settings_menu(_interval(cfg), _auto_clean(cfg)))
+                            _settings_markup())
 
             elif data == "auto_clean_toggle":
                 cfg["auto_clean_chat"] = not _auto_clean(cfg)
@@ -1197,8 +1315,7 @@ def register(app, cfg):
                                if _auto_clean(cfg) else
                                "Messages will stay in the chat. "
                                "Use 🧹 Clean Chat anytime."),
-                            menus.settings_menu(_interval(cfg),
-                                                _auto_clean(cfg)))
+                            _settings_markup())
 
             elif data == "clean_chat":
                 await _fresh_card(
@@ -1326,7 +1443,7 @@ def register(app, cfg):
             tasks.log("Explorer delete (selected item)")
             await done("🗑️ Deleted (Recycle Bin) 👆", explorer())
             return
-        await done("That action is not available here.", menus.main_card())
+        await done("That action is not available here.", _main_markup())
 
     async def _do_nav(bot, chat, chat_id, context, action):
         """One-tap navigation chains (browser / explorer / folders)."""
@@ -1344,7 +1461,7 @@ def register(app, cfg):
             except Exception as e:
                 await _show(bot, chat_id,
                             f"❌ Chrome could not be opened: {_esc(e)}",
-                            menus.main_card())
+                            _main_markup())
                 return
             await asyncio.sleep(2.5)
             await keys("ctrl", "l")
@@ -1416,7 +1533,7 @@ def register(app, cfg):
                        "message you when it is back online.",
             "shutdown": "🔴 PC shutting down in 5 seconds. Goodbye!",
         }
-        await _show(bot, chat_id, notes[action], menus.main_card())
+        await _show(bot, chat_id, notes[action], _main_markup())
         await asyncio.sleep(1)
         try:
             subprocess.Popen(cmds[action], shell=False)
@@ -1446,8 +1563,10 @@ def register(app, cfg):
             await bot.edit_message_text(
                 f"⬆️ New version available: <b>v{local} → v{remote}</b>\n\n"
                 "Updating downloads the new code from GitHub and restarts "
-                "the agent. config.json and logs stay untouched, and a "
-                "backup of the old code is kept.",
+                "the agent, in place, in this same master folder. "
+                "config.json and logs stay untouched, a backup is kept "
+                "inside the folder, and old BulletRemote-v* folders on "
+                "the Desktop are cleaned up.",
                 chat_id=chat_id, message_id=msg.message_id, parse_mode="HTML",
                 reply_markup=menus.confirm_menu("update_confirm",
                                                 "⬆️ Yes, update"))
@@ -1504,8 +1623,13 @@ def register(app, cfg):
         updater.write_update_notice(chat_id, result["old_version"],
                                     result["new_version"])
         note = ""
+        cleaned = result.get("cleaned_folders") or []
+        if cleaned:
+            note += (f"\n🧹 Cleaned {len(cleaned)} old version "
+                     "folder(s) from Desktop — only the master "
+                     "folder remains.")
         if result["requirements_changed"] and not result["pip_ok"]:
-            note = ("\n⚠️ Installing new packages ran into a problem. "
+            note += ("\n⚠️ Installing new packages ran into a problem. "
                     "If the agent does not run, execute "
                     "pip install -r requirements.txt on the PC.")
         await bot.edit_message_text(
@@ -1537,7 +1661,7 @@ def register(app, cfg):
             tasks.log(f"Browser open: {url}")
             await _show(context.bot, chat_id,
                         f"🌐 Opening <b>{_esc(url)}</b>... watch the screen 👆",
-                        menus.main_card())
+                        _main_markup())
             _post_action_refresh(context.bot, chat_id, delay=3)
         elif mode == "click_search" and text:
             groups = ui_click.search_cached(text)
@@ -1559,10 +1683,10 @@ def register(app, cfg):
                 tasks.log(f"Typed + Enter ({len(text)} chars)")
                 await _show(context.bot, chat_id,
                             f"🌐 Opening <b>{_esc(text)}</b>... watch the "
-                            "screen 👆", menus.main_card())
+                            "screen 👆", _main_markup())
             except Exception as e:
                 await _show(context.bot, chat_id,
-                            f"❌ Typing failed: {_esc(e)}", menus.main_card())
+                            f"❌ Typing failed: {_esc(e)}", _main_markup())
             _post_action_refresh(context.bot, chat_id, delay=2)
         elif mode == "type" and text:
             try:
@@ -1574,14 +1698,41 @@ def register(app, cfg):
                             menus.type_done_menu())
             except Exception as e:
                 await _show(context.bot, chat_id,
-                            f"❌ Typing failed: {_esc(e)}", menus.main_card())
+                            f"❌ Typing failed: {_esc(e)}", _main_markup())
             _post_action_refresh(context.bot, chat_id, delay=1)
+        elif (not mode and text.isdigit()
+              and (_cards.get(chat_id) or {}).get("scan")):
+            # Smart Scan: typing a marker number taps that spot (v3.0).
+            number = int(text)
+            total = len(smart_scan.cached())
+            if 1 <= number <= total:
+                try:
+                    await _scan_tap(context.bot, chat_id, context,
+                                    number - 1)
+                except Exception as e:
+                    await _show(context.bot, chat_id,
+                                f"❌ Tap #{number} failed: {_esc(e)}\n"
+                                "Tap 🎯 Smart Scan for a fresh scan.",
+                                menus.scan_fail_menu())
+            else:
+                await _show(context.bot, chat_id,
+                            f"🎯 Number <b>{number}</b> is not on this "
+                            f"scan (spots are 1–{total}).\n"
+                            "Look at the screenshot and type a number "
+                            "you see, or tap 🔄 Re-scan.",
+                            menus.scan_menu(
+                                [(idx, num, it["name"], it["is_field"])
+                                 for idx, num, it in smart_scan.top_items(
+                                     context.user_data.get(
+                                         "scan_page", 0))],
+                                context.user_data.get("scan_page", 0),
+                                smart_scan.top_page_count()))
         else:
             if chat_id not in _cards:
                 await send_live_card(context.bot, chat_id)
             else:
                 await _show(context.bot, chat_id, _main_caption(cfg),
-                            menus.main_card())
+                            _main_markup())
 
     app.add_handler(CommandHandler(["start", "menu"], start))
     app.add_handler(CallbackQueryHandler(on_callback))

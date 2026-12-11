@@ -1,14 +1,21 @@
 """Telegram-triggered auto-update from GitHub (stdlib only, no git needed).
 
-Flow: download repo zip from codeload.github.com -> validate -> timestamped
-backup of the current code folder -> copy new files over (config.json and
-log/task files are never touched) -> pip install if requirements changed ->
-caller restarts the agent. Any failure before the copy step leaves the old
-code running untouched; a failure during copy rolls back from the backup.
+Flow: download repo zip from codeload.github.com -> validate -> backup of
+the current code INSIDE the master folder (.backup/, only the newest is
+kept) -> copy new files over IN PLACE (config.json and log/task files are
+never touched) -> pip install if requirements changed -> caller restarts
+the agent. Any failure before the copy step leaves the old code running
+untouched; a failure during copy rolls back from the backup.
+
+ONE master folder rule (v3.0): an update never creates a new version
+folder. Old BulletRemote-v* / bulletremote-v* folders left on the Desktop
+(or next to the master folder) by older installers are cleaned up on
+startup and after every update - see cleanup_old_version_folders().
 """
 import json
 import os
 import py_compile
+import re
 import shutil
 import ssl
 import subprocess
@@ -30,8 +37,8 @@ VERSION_PATH = os.path.join(BASE_DIR, "VERSION")
 NOTICE_PATH = os.path.join(BASE_DIR, ".update_notice.json")
 
 # Files/dirs in the install folder that an update must never overwrite/delete.
-PRESERVE_NAMES = {"vendor", "config.json", ".update_notice.json", ".bot_messages.json", "agent.pid", "status.txt"}
-SKIP_DIRS = {"__pycache__", ".git", "vendor"}
+PRESERVE_NAMES = {"vendor", ".backup", "config.json", ".update_notice.json", ".bot_messages.json", "agent.pid", "status.txt"}
+SKIP_DIRS = {"__pycache__", ".git", "vendor", ".backup"}
 USER_AGENT = "BulletRemote-Updater"
 
 
@@ -68,6 +75,68 @@ def _version_tuple(text):
 
 def is_newer(remote, local):
     return _version_tuple(remote) > _version_tuple(local)
+
+
+# --- v3.0: ONE master folder, clean up old version folders ---
+# Matches BulletRemote-v2.9, bulletremote-v3.0, BulletRemote-2.9,
+# bulletremote_backup-20261211-173000 style leftovers. Deliberately
+# strict: a plain "BulletRemote" (the master) never matches.
+_OLD_FOLDER_RE = re.compile(
+    r"^bulletremote[-_ ]?(?:v\d+(?:\.\d+)*|backup[-_].+)$", re.IGNORECASE)
+
+
+def _looks_like_bulletremote(path):
+    """Safety marker: only delete folders that really are BulletRemote
+    copies (have main.py + agent/), never a user folder that merely
+    happens to share the name pattern."""
+    return (os.path.isfile(os.path.join(path, "main.py"))
+            and os.path.isdir(os.path.join(path, "agent")))
+
+
+def cleanup_old_version_folders(extra_roots=None):
+    """Delete old BulletRemote-v* version folders; return removed names.
+
+    Scans the Desktop (incl. OneDrive Desktop) and the folder NEXT TO
+    the master folder. Safety rules, all must hold:
+    - name matches BulletRemote-v<version> / bulletremote-backup-* exactly
+    - it is a folder containing main.py + agent/ (a real old copy)
+    - it is NOT the running master folder and NOT an ancestor of it
+    User files and every other folder are never touched.
+    """
+    home = os.path.expanduser("~")
+    roots = [os.path.join(home, "Desktop"),
+             os.path.join(home, "OneDrive", "Desktop"),
+             os.path.dirname(BASE_DIR.rstrip(os.sep))]
+    if extra_roots:
+        roots.extend(extra_roots)
+    master = os.path.normcase(os.path.abspath(BASE_DIR))
+    removed, seen = [], set()
+    for root in roots:
+        try:
+            names = os.listdir(root)
+        except OSError:
+            continue
+        for name in names:
+            if not _OLD_FOLDER_RE.match(name):
+                continue
+            path = os.path.join(root, name)
+            real = os.path.normcase(os.path.abspath(path))
+            if real in seen or real == master:
+                continue
+            seen.add(real)
+            # Never delete an ancestor of the running master folder.
+            if master.startswith(real + os.sep):
+                continue
+            if not os.path.isdir(path) or os.path.islink(path):
+                continue
+            if not _looks_like_bulletremote(path):
+                continue
+            try:
+                shutil.rmtree(path)
+                removed.append(name)
+            except OSError:
+                pass  # locked file etc. - retry next startup/update
+    return removed
 
 
 def _no_cache_headers():
@@ -144,21 +213,36 @@ def _read_bytes(path):
 
 
 def _make_backup():
-    """Timestamped copy of the current code folder, next to the install.
+    """Copy of the current code INSIDE the master folder (.backup/).
 
-    config.json and logs are excluded on purpose: they stay in place during
-    the update, and excluding them avoids extra copies of the bot token.
+    v3.0: backups used to be created next to the install folder, which
+    littered the Desktop with BulletRemote-backup-* folders. Now the
+    backup lives inside the one master folder and only the newest is
+    kept. config.json/logs are excluded (they stay in place anyway, and
+    excluding them avoids extra copies of the bot token).
     """
-    parent = os.path.dirname(BASE_DIR.rstrip(os.sep)) or "."
+    backup_root = os.path.join(BASE_DIR, ".backup")
+    os.makedirs(backup_root, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup = os.path.join(
-        parent, f"{os.path.basename(BASE_DIR.rstrip(os.sep))}-backup-{stamp}")
+    backup = os.path.join(backup_root, f"backup-{stamp}")
+    n = 2
+    while os.path.exists(backup):  # two updates in the same second
+        backup = os.path.join(backup_root, f"backup-{stamp}-{n}")
+        n += 1
 
     def ignore(_dir, names):
         return [n for n in names
                 if n in SKIP_DIRS or n in PRESERVE_NAMES or n.endswith(".log")]
 
     shutil.copytree(BASE_DIR, backup, ignore=ignore)
+    # Keep only the newest backup.
+    try:
+        for name in os.listdir(backup_root):
+            old = os.path.join(backup_root, name)
+            if old != backup and os.path.isdir(old):
+                shutil.rmtree(old, ignore_errors=True)
+    except OSError:
+        pass
     return backup
 
 
@@ -244,10 +328,14 @@ def perform_update(progress_cb=None):
                 progress_cb("installing", None, "Installing new packages (pip)...")
             pip_ok, pip_tail = _pip_install()
 
+        # ONE master folder: remove old version folders from Desktop.
+        cleaned = cleanup_old_version_folders()
+
         return {
             "old_version": old_version,
             "new_version": new_version,
             "backup": backup,
+            "cleaned_folders": cleaned,
             "requirements_changed": requirements_changed,
             "pip_ok": pip_ok,
             "pip_tail": pip_tail,

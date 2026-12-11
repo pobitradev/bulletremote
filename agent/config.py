@@ -11,6 +11,7 @@ DEFAULTS = {
     "screenshot_max_width": 1280,
     "screenshot_jpeg_quality": 70,
     "live_interval_seconds": 4,
+    "live_on": True,
     "zoom_view": "full",
     "auto_clean_chat": True,
     "scripts_folder": os.path.join(os.path.expanduser("~"), "Scripts"),

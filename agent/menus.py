@@ -13,11 +13,16 @@ def _back():
     return [B("⬅️ Back", callback_data="menu")]
 
 
-def main_card():
-    """Main live-card keyboard - max 12 buttons, big Enter + Smart Scan."""
+def main_card(live_on=True):
+    """Main card. Live toggle + SS (screenshot) always visible (v3.0)."""
+    live_btn = (B("🔴 Live: ON — tap to stop", callback_data="live_toggle")
+                if live_on else
+                B("⚪ Live: OFF — tap to start", callback_data="live_toggle"))
     return InlineKeyboardMarkup([
         [B("✅ Enter / OK", callback_data="enter_ok")],
         [B("🎯 Smart Scan — tap by number", callback_data="smart_scan")],
+        [live_btn,
+         B("📸 SS Screenshot", callback_data="ss")],
         [B("📱 This App", callback_data="this_app"),
          B("🚀 Apps", callback_data="apps"),
          B("🌐 Browser", callback_data="browser")],
@@ -31,15 +36,16 @@ def main_card():
     ])
 
 
-def more_menu():
+def more_menu(live_on=True):
     return InlineKeyboardMarkup([
         [B("🐍 Scripts", callback_data="scripts"),
          B("🖥️ System", callback_data="system")],
         [B("🔌 Power", callback_data="power"),
          B("🔧 Settings", callback_data="settings")],
         [B("⬆️ Update", callback_data="update"),
-         B("🔄 Refresh", callback_data="refresh")],
-        [B("⏹️ Stop Live", callback_data="stop_live")],
+         B("📸 SS Screenshot", callback_data="ss")],
+        [B("⏹️ Stop Live" if live_on else "🔴 Start Live",
+           callback_data="live_toggle")],
         _back(),
     ])
 
@@ -150,26 +156,67 @@ def generic_app_menu():
 
 def stopped_card():
     return InlineKeyboardMarkup([
-        [B("🔴 Start Live", callback_data="start_live"),
-         B("📸 Screenshot", callback_data="refresh")],
+        [B("🔴 Start Live", callback_data="live_toggle"),
+         B("📸 SS Screenshot", callback_data="ss")],
         [B("🔧 Settings", callback_data="settings"),
          B("⬆️ Update", callback_data="update")],
     ])
 
 
-def apps_menu(apps):
-    """One tap opens the app. apps: list of dicts with name/emoji/running."""
+APPS_PAGE_SIZE = 14     # 7 rows of 2
+PROJECTS_PAGE_SIZE = 14
+
+
+def _page_nav(page, pages, prefix):
+    nav = []
+    if page > 0:
+        nav.append(B("⬅️ Prev", callback_data=f"{prefix}:{page - 1}"))
+    if page < pages - 1:
+        nav.append(B("Next ➡️", callback_data=f"{prefix}:{page + 1}"))
+    return nav
+
+
+def apps_menu(apps, page=0, pages=1):
+    """One tap opens the app. Paged; Refresh rescans the PC (v3.0)."""
     rows, row = [], []
-    for i, a in enumerate(apps):
+    start = page * APPS_PAGE_SIZE
+    for i, a in enumerate(apps[start:start + APPS_PAGE_SIZE], start):
         dot = "🟢" if a.get("running") else "⚪"
-        row.append(B(f"{a.get('emoji','🚀')} {a['name']} {dot}",
+        label = a["name"] if len(a["name"]) <= 24 else a["name"][:23] + "…"
+        row.append(B(f"{a.get('emoji','🚀')} {label} {dot}",
                      callback_data=f"app:{i}"))
         if len(row) == 2:
             rows.append(row)
             row = []
     if row:
         rows.append(row)
+    nav = _page_nav(page, pages, "apps_page")
+    if nav:
+        rows.append(nav)
+    rows.append([B("🔄 Refresh Apps", callback_data="apps_refresh"),
+                 B("🐍 Python Projects", callback_data="projects")])
     rows.append([B("⏹️ Close an app", callback_data="apps_close")])
+    rows.append(_back())
+    return InlineKeyboardMarkup(rows)
+
+
+def projects_menu(projects, page=0, pages=1):
+    """Python projects: tap runs the entry file in background."""
+    rows, row = [], []
+    start = page * PROJECTS_PAGE_SIZE
+    for i, p in enumerate(projects[start:start + PROJECTS_PAGE_SIZE], start):
+        label = p["name"] if len(p["name"]) <= 24 else p["name"][:23] + "…"
+        row.append(B(f"🐍 {label}", callback_data=f"project:{i}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    nav = _page_nav(page, pages, "projects_page")
+    if nav:
+        rows.append(nav)
+    rows.append([B("🔄 Refresh Projects", callback_data="projects_refresh"),
+                 B("🚀 Apps", callback_data="apps")])
     rows.append(_back())
     return InlineKeyboardMarkup(rows)
 
@@ -306,10 +353,14 @@ def power_menu():
     ])
 
 
-def settings_menu(interval, auto_clean=True):
+def settings_menu(interval, auto_clean=True, live_on=True):
     return InlineKeyboardMarkup([
         [B(f"⏱ Live refresh: {interval}s", callback_data="interval_menu"),
          B("🔍 Zoom view", callback_data="zoom_menu")],
+        [B("🔴 Live: ON — tap to stop" if live_on
+           else "⚪ Live: OFF — tap to start",
+           callback_data="live_toggle"),
+         B("📸 SS Screenshot", callback_data="ss")],
         [B("📦 Fix / Install Packages", callback_data="fix_packages")],
         [B("⬆️ Update Check", callback_data="update"),
          B("🧹 Clean Chat", callback_data="clean_chat")],
@@ -355,7 +406,7 @@ def list_menu(items, prefix, back="menu"):
 
 # --- legacy names kept for compatibility ---
 def main_menu(live_on=False):
-    return main_card() if live_on else stopped_card()
+    return main_card(live_on)
 
 
 def back_menu():
@@ -426,13 +477,15 @@ def navigate_menu():
 # --- v2.4: Smart Scan touch navigation ---
 
 def scan_menu(items, page=0, pages=1):
-    """Numbered tap buttons matching the badges on the screenshot.
+    """v3.0: only the 10 most-likely-needed spots as buttons.
 
-    items: [(global_index, local_number, name, is_field), ...]
+    items: [(global_index, marker_number, name, is_field), ...]
+    Every other spot is tapped by TYPING its marker number.
+    Next/More pages through the ranked list, 10 at a time.
     """
     rows, row = [], []
     for idx, number, name, is_field in items:
-        label = name if len(name) <= 22 else name[:21] + "…"
+        label = name if len(name) <= 20 else name[:19] + "…"
         icon = "⌨️ " if is_field else ""
         row.append(B(f"{number} · {icon}{label}",
                      callback_data=f"scan_tap:{idx}"))
@@ -446,7 +499,8 @@ def scan_menu(items, page=0, pages=1):
         nav.append(B("⬅️ Prev", callback_data=f"scan_page:{page - 1}"))
     nav.append(B("🔄 Re-scan", callback_data="smart_scan"))
     if page < pages - 1:
-        nav.append(B("More ➡️", callback_data=f"scan_page:{page + 1}"))
+        nav.append(B("Next / More ➡️",
+                     callback_data=f"scan_page:{page + 1}"))
     rows.append(nav)
     rows.append([B("✖️ Exit Smart Scan", callback_data="scan_exit")])
     return InlineKeyboardMarkup(rows)
