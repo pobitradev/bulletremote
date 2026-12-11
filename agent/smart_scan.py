@@ -6,6 +6,12 @@ notifications (e.g. Chrome's "Restore pages?" bubble with its
 cross), other open windows and the taskbar. Elements are merged,
 deduped by rect+name, prioritized foreground + popups first.
 
+v3.3: DESKTOP COMPLETE + VISIBLE MARKERS - every desktop
+icon/folder/file/app is marked (no thinning, no cap can drop a
+desktop item; only icons actually covered by a window are skipped),
+and badges are opaque black with white bold numbers + thick white
+outline so they read on any background. Thinning applies only
+inside Explorer list views / dense windows.
 v3.2: SMART DENSITY - one marker per meaningful target. Explorer
 details view gave 123 markers (name+size+type+date per row, unreadable
 on phone). Now: header/metadata columns skipped, each file/folder row
@@ -38,7 +44,7 @@ HAS_UIA = uia.HAS_UIA
 
 PAGE_SIZE = 24          # legacy page size (kept for compatibility)
 TOP_SIZE = 10           # smart-priority buttons shown in front (v3.0)
-_MAX_TOTAL = 60         # across all windows (v3.2: readable)
+_MAX_NON_DESKTOP = 60   # dense windows only; desktop NEVER capped out (v3.3)
 
 # Fallback names for unnamed-but-clickable elements (e.g. icon buttons).
 _TYPE_NAMES = {
@@ -59,7 +65,7 @@ _CAP_FOREGROUND = 44
 _CAP_POPUP = 24
 _CAP_OTHER = 12
 _CAP_SHELL = 10         # taskbar: minimal (v3.2)
-_CAP_DESKTOP = 60       # every desktop icon gets a number
+_CAP_DESKTOP = 250      # every desktop icon gets a number (v3.3)
 _DESKTOP_CLASSES = {"Progman", "WorkerW"}
 
 # Last scan: [{name, name_raw, type, rect, center, is_field,
@@ -120,8 +126,9 @@ def _add_item(items, seen, data, hwnd, title, priority,
     cx, cy = data["center"]
     if not (0 <= cx < screen_w and 0 <= cy < screen_h):
         return False  # off-screen (scrolled away / other monitor)
-    name = _clean(data["name_raw"]) or \
-        _TYPE_NAMES.get(data["type"], data["type"])
+    name = _clean(data["name_raw"]) or (
+        "Desktop icon" if desktop
+        else _TYPE_NAMES.get(data["type"], "Item"))
     rid = data.get("runtime_id") or ()
     if rid and ("rid", rid) in seen:
         return False
@@ -137,13 +144,22 @@ def _add_item(items, seen, data, hwnd, title, priority,
         if l - 4 <= cx <= r + 4 and t - 4 <= cy <= b + 4:
             return False
         icx, icy = it["center"]
-        if abs(icx - cx) <= 10 and abs(icy - cy) <= 10:
+        if abs(icx - cx) <= 6 and abs(icy - cy) <= 6:
             return False
         # Icon + its name label below it: same name, columns overlap,
-        # small vertical gap - one icon, not two tap targets.
+        # small vertical gap - one icon, not two tap targets. BUT
+        # two same-type items (e.g. two folders both named "TSB"
+        # stacked in one desktop column) are DISTINCT icons and
+        # must both be marked (v3.3) - only merge when one side is
+        # a label-like element (Text/Image) or types differ.
         overlap_x = min(r, right) - max(l, left)
         gap_y = max(t - bottom, top - b, 0)
-        if overlap_x > 0.4 * min(r - l, right - left) and gap_y <= 40:
+        label_like = (data["type"] in ("Text", "Image")
+                      or it["type"] in ("Text", "Image")
+                      or data["type"] != it["type"])
+        if (label_like
+                and overlap_x > 0.4 * min(r - l, right - left)
+                and gap_y <= 40):
             return False
     seen.add(key)
     if rid:
@@ -174,29 +190,45 @@ def _scan_desktop(session, win_el, hwnd, title, cap,
     sorting biggest-first within each name.
     """
     cands = []
-    for el in session.find_all_descendants(win_el, limit=3000):
+    for el in session.find_all_descendants(win_el, limit=6000):
         data = uia.element_data_any(el)
-        if data is None or not data["name_raw"]:
+        if data is None:
             continue
-        if data["type"] in ("List", "Pane", "Group", "Window",
-                            "Menu", "MenuBar", "ToolBar", "Tab",
-                            "Tree", "DataGrid", "Table", "Document",
-                            "ScrollBar", "StatusBar", "TitleBar"):
+        # v3.3: do NOT skip Group/Pane - on some Windows builds app
+        # shortcuts (YouTube, Telegram Web, Edge...) are exposed as
+        # icon-sized Group/Pane/Custom elements and were silently
+        # missed. Only true containers are skipped, and the size
+        # filter below rejects any container that slips through.
+        if data["type"] in ("List", "Window", "Menu", "MenuBar",
+                            "ToolBar", "Tab", "Tree", "DataGrid",
+                            "Table", "Document", "ScrollBar",
+                            "StatusBar", "TitleBar", "Header",
+                            "Separator", "ToolTip"):
             continue
         left, top, right, bottom = data["rect"]
         width, height = right - left, bottom - top
-        # Icon cell: roughly 24..240 wide, 24..220 tall. A name
-        # label alone is shorter; both are acceptable tap targets
-        # (double-clicking the label opens the icon too).
-        if not (20 <= width <= 260 and 14 <= height <= 240):
+        # Icon cell (generous, for large icons / display scaling):
+        # a name label alone is shorter; both are acceptable tap
+        # targets (double-clicking the label opens the icon too).
+        if not (12 <= width <= 340 and 10 <= height <= 320):
             continue
+        if not data["name_raw"]:
+            # Unnamed but icon-sized and icon-typed: still a real
+            # desktop icon on some builds - mark it (v3.3). Small
+            # unnamed decorations stay skipped.
+            if data["type"] not in ("ListItem", "DataItem",
+                                    "Custom", "Group", "Pane"):
+                continue
+            if not (32 <= width <= 280 and 32 <= height <= 280):
+                continue
         cx, cy = data["center"]
         if not (0 <= cx < screen_w and 0 <= cy < screen_h):
             continue
         cands.append(data)
     # Clickable types first, then larger rects (the icon itself
     # before its label), so merged duplicates keep the best target.
-    cands.sort(key=lambda d: (d["type"] not in uia.TYPE_NAMES,
+    cands.sort(key=lambda d: (not d["name_raw"],
+                              d["type"] not in uia.TYPE_NAMES,
                               -(d["rect"][2] - d["rect"][0]) *
                               (d["rect"][3] - d["rect"][1])))
     items = []
@@ -326,7 +358,8 @@ def scan():
 
     Scans all visible top-level windows (foreground, popups/dialogs,
     other windows, taskbar), merges + dedupes, prioritizes foreground
-    and popups first, caps at 160. Reading order within each priority.
+    and popups first; dense windows cap at 60, desktop icons are
+    never capped out (v3.3). Reading order within each priority.
     """
     global _cache, _window_title
     if not uia.HAS_UIA:
@@ -338,6 +371,7 @@ def scan():
         except Exception:
             fg_hwnd = 0
         items, seen, scanned, fg_title = [], set(), 0, ""
+        cover_rects = []
         with uia._Session() as session:
             ranked = []
             for win_el in session.top_windows():
@@ -347,40 +381,51 @@ def scan():
                 meta = _window_priority(win, fg_hwnd, screen_w, screen_h)
                 if meta is not None:
                     ranked.append((meta[0], win_el, meta[1], meta[2],
-                                   meta[3], meta[4]))
+                                   meta[3], meta[4], win["rect"]))
             # Collection order: foreground, popups, SHELL (desktop +
             # taskbar - never starved by a huge app window), then
             # other windows. Display order is sorted afterwards.
             order = {0: 0, 1: 1, 3: 2, 2: 3}
             ranked.sort(key=lambda r: order.get(r[0], 4))
-            fg_title = next((t for p, _w, _h, t, _c, _d in ranked
+            fg_title = next((t for p, _w, _h, t, _c, _d, _r in ranked
                              if p == 0), "")
-            # v3.2: a foreground window covering most of the screen
-            # hides the desktop + other windows - marking them only
-            # adds unreadable clutter behind the window. Taskbar
-            # (shell, not desktop) stays, minimal.
-            fg_big = False
-            for win_el in [r[1] for r in ranked if r[0] == 0]:
-                wd = uia.window_data(win_el)
-                if wd:
-                    l, t, r, b = wd["rect"]
-                    fg_big = ((r - l) * (b - t) >
-                              0.65 * screen_w * screen_h)
+            # v3.3: desktop is NEVER dropped wholesale. A big
+            # foreground window only removes OTHER windows (clutter
+            # behind it); desktop icons stay, and only the ones
+            # actually covered by a window are filtered out below.
+            fg_big = any(
+                (r[6][2] - r[6][0]) * (r[6][3] - r[6][1])
+                > 0.65 * screen_w * screen_h
+                for r in ranked if r[0] == 0)
             if fg_big:
-                ranked = [r for r in ranked
-                          if r[0] in (0, 1) or (r[0] == 3 and not r[5])]
-            for priority, win_el, hwnd, title, cap, is_desk in ranked:
+                ranked = [r for r in ranked if r[0] != 2]
+            cover_rects = [r[6] for r in ranked if r[0] in (0, 1, 2)]
+            for priority, win_el, hwnd, title, cap, is_desk, _rect in ranked:
                 found = _scan_window(session, win_el, priority, hwnd,
                                      title, cap, screen_w, screen_h,
                                      seen, is_desktop=is_desk)
                 if found:
                     scanned += 1
                     items.extend(found)
+        # Covered desktop icons are not visible/clickable - skip
+        # only those; every VISIBLE desktop icon stays marked.
+        if cover_rects:
+            items = [it for it in items
+                     if not it.get("desktop") or not any(
+                         l <= it["center"][0] <= r
+                         and t <= it["center"][1] <= b
+                         for l, t, r, b in cover_rects)]
         items = _thin(items)
         # Foreground + popups first; reading order inside each group.
         items.sort(key=lambda it: (it["priority"],
                                    it["rect"][1] // 28, it["rect"][0]))
-        _cache = items[:_MAX_TOTAL]
+        # Cap applies to dense windows only - desktop items are
+        # all kept, never sliced off the end (v3.3).
+        non_desk = [it for it in items if not it.get("desktop")]
+        desk = [it for it in items if it.get("desktop")]
+        _cache = non_desk[:_MAX_NON_DESKTOP] + desk
+        _cache.sort(key=lambda it: (it["priority"],
+                                    it["rect"][1] // 28, it["rect"][0]))
         _window_title = (f"Full screen · {scanned} window"
                          f"{'s' if scanned != 1 else ''}"
                          + (f" · front: {fg_title}" if fg_title else ""))

@@ -490,7 +490,7 @@ def register(app, cfg):
                    f"(e.g. <b>22</b>) and send — it gets tapped.\n"
                    f"🖥️ {_esc(title or 'Full screen')} · "
                    f"Top list {page + 1}/{pages}\n"
-                   "🟡 button/link · 🔵 text field (tap, then type)")
+                   "⚫ black badge = tap · ⚪ white badge = text field (tap, then type)")
         if note:
             caption = note + "\n" + caption
         markup = menus.scan_menu(

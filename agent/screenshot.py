@@ -115,17 +115,20 @@ def _badge_font(size):
 
 
 def capture_scan_frame(markers, max_width=1600, quality=88):
-    """Full-screen JPEG with numbered Smart Scan markers (v3.2).
+    """Full-screen JPEG with numbered Smart Scan markers (v3.3).
 
     markers: [(number, rect, is_field), ...] in real screen
     coordinates, rect = (left, top, right, bottom). Legacy
     (number, center_x, center_y, is_field) is also accepted.
 
-    Markers are BIGGER/readable (v3.2, ~40px tall on sent image,
-    fewer of them now) yet SEMI-TRANSPARENT, offset to the element's
-    top-left corner with a little arrow pointing at it, so the icon
-    and its name stay clearly visible underneath. Yellow = tap
-    target, blue = text field. Number stays bold/readable on phone.
+    Markers are HIGH-CONTRAST (v3.3, Pobitra: yellow badges blended
+    into icon colours and were hard to read): opaque BLACK badge,
+    WHITE bold number, thick WHITE outline - readable on light,
+    dark and colourful backgrounds alike. Text fields invert to a
+    white badge with black number + thick blue outline. Badges are
+    larger (~50px tall on the sent image), offset to the element's
+    top-left corner with a red arrow pointing at it, so the icon
+    and its name stay visible.
     """
     img = _grab_rgb().convert("RGBA")
     scale = 1.0
@@ -135,10 +138,9 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
                          Image.LANCZOS)
     overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(overlay)
-    # Readable badge: ~40px tall on the sent image (v3.2; density
-    # thinning means far fewer markers, so each can be bigger).
-    r = max(16, int(19 * scale) + 5)
-    font = _badge_font(int(r * 1.3))
+    # Big badge: ~50px tall on the sent image (v3.3 visibility).
+    r = max(22, int(24 * scale) + 6)
+    font = _badge_font(int(r * 1.35))
     placed = []  # badge rects already drawn (v3.2 collision avoidance)
     for marker in markers:
         if len(marker) == 3:
@@ -153,21 +155,26 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
         ax, ay = int(left * scale), int(top * scale)
         x = max(r + 1, min(img.width - r - 1, ax - r // 2))
         y = max(r + 1, min(img.height - r - 1, ay - r // 2))
-        fill = (30, 120, 255, 205) if is_field else (255, 210, 0, 205)
-        # Arrow from badge edge toward the element corner/centre.
+        # Black badge / white number; fields invert (white/black).
+        fill = (255, 255, 255, 255) if is_field else (0, 0, 0, 255)
+        outline = (0, 90, 255, 255) if is_field else (255, 255, 255, 255)
+        # Arrow from badge edge toward the element corner/centre,
+        # white halo under red so it shows on any background.
         tx = max(0, min(img.width - 1,
                         int((left + min(right - left, 36)) * scale)))
         ty = max(0, min(img.height - 1,
                         int((top + min(bottom - top, 28)) * scale)))
         if abs(tx - x) + abs(ty - y) > r:
-            d.line([x, y, tx, ty], fill=(220, 0, 0, 200), width=2)
-            d.polygon([(tx, ty), (tx - 7, ty - 2), (tx - 2, ty - 7)],
-                      fill=(220, 0, 0, 210))
+            d.line([x, y, tx, ty], fill=(255, 255, 255, 255), width=7)
+            d.line([x, y, tx, ty], fill=(220, 0, 0, 255), width=4)
+            d.polygon([(tx, ty), (tx - 10, ty - 3), (tx - 3, ty - 10)],
+                      fill=(220, 0, 0, 255),
+                      outline=(255, 255, 255, 255))
         text = str(number)
         bbox = d.textbbox((0, 0), text, font=font)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
         # Pill badge: widens for 2-3 digit numbers, height stays small.
-        hw = max(r, int(tw / 2) + 6)
+        hw = max(r, int(tw / 2) + 9)
         x = max(hw + 1, min(img.width - hw - 1, x))
         # Dense rows (Explorer list): badges must not cover each
         # other. Staircase left, then right/down, until free.
@@ -182,18 +189,17 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
                 x, y = nx, ny
                 break
         placed.append((x, y, hw))
+        # Outer contrasting ring, then badge with thick outline:
+        # black-on-white-on-anything / white-on-blue for fields.
+        ring = (0, 0, 0, 255) if is_field else (255, 255, 255, 255)
+        d.rounded_rectangle([x - hw - 4, y - r - 4, x + hw + 4, y + r + 4],
+                            radius=r + 4, fill=ring)
         d.rounded_rectangle([x - hw, y - r, x + hw, y + r],
                             radius=r, fill=fill,
-                            outline=(220, 0, 0, 220), width=2)
-        # Slight dark halo behind digits for phone readability.
-        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            d.text((x - tw / 2 - bbox[0] + dx,
-                    y - th / 2 - bbox[1] + dy), text,
-                   fill=(0, 0, 0, 160) if not is_field
-                   else (255, 255, 255, 140), font=font)
+                            outline=outline, width=4)
         d.text((x - tw / 2 - bbox[0], y - th / 2 - bbox[1]), text,
-               fill=(255, 255, 255, 255) if is_field
-               else (0, 0, 0, 255), font=font)
+               fill=(0, 0, 0, 255) if is_field
+               else (255, 255, 255, 255), font=font)
     img = Image.alpha_composite(img, overlay).convert("RGB")
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=int(quality), optimize=True)

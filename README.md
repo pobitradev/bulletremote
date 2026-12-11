@@ -1,4 +1,5 @@
-# BulletRemote v3.2 — Telegram দিয়ে PC Control
+# BulletRemote v3.3 — Telegram দিয়ে PC Control
+- **🎯 Smart Scan সম্পূর্ণ + পরিষ্কার নম্বর (v3.3)** — Desktop-এর **সব** icon/folder/file/app-এ নম্বর (YouTube, Telegram Web, Edge, TSB, This PC — একটাও বাদ না; শুধু window দিয়ে ঢাকা icon বাদ)। নম্বর এখন **কালো badge-এ সাদা bold সংখ্যা, মোটা সাদা outline** — যেকোনো background-এ পরিষ্কার পড়া যায়; text field-এ সাদা badge-এ কালো সংখ্যা
 - **🎯 Smart Scan পরিষ্কার, পড়া যায় (v3.2)** — file/folder row-তে একটাই নম্বর (নামের উপর), size/type/date column-এ নম্বর নেই, মোট ~৬০টার বেশি না, marker বড়। Scan view-তেই 🎮 D-Pad navigation button। Python project/bot একে অপরকে থামায় না — প্রতিটা আলাদা process, auto-kill নেই, Running Scripts থেকে আলাদা আলাদা stop
 - **🎯 Smart Scan সবকিছু mark করে (v3.1)** — Desktop-এর প্রতিটা icon/folder/file-এ নম্বর পড়বে (আগে কিছু folder/file বাদ যেত)। Marker ছোট ও হালকা transparent, icon-এর উপরের বাঁ কোণে তীরসহ — icon আর নাম পরিষ্কার দেখা যাবে। Desktop icon-এর নম্বর type করলেই double-click হয়ে open হবে
 - **🧹 একটাই master folder (v3.0)** — update সবসময় এই একই folder-এর ভেতরে হবে, নতুন version folder আর তৈরি হবে না। Desktop-এ পড়ে থাকা পুরনো `BulletRemote-v*` folderগুলো startup/update-এ নিজে delete হয়ে যাবে (শুধু আসল BulletRemote copy-ই মুছবে, তোমার নিজের file/folder কখনো না)। Backup-ও এখন master folder-এর ভেতরে `.backup/`-এ, শুধু সর্বশেষটা থাকবে
@@ -14,7 +15,7 @@
 - **✅ বড় Enter/OK (v2.3)** — main card-এই, আর Type Text/search-এর পর Search/Enter এক tap-এ; Send text + Enter option-ও আছে
 - **Reliability (v2.3)** — প্রতিটা action-এর result caption-এ, error হলে plain English + Retry button; main card মাত্র 12 button
 
-- **🎯 Smart Scan (v2.4)** — phone-এর মতো touch navigation: button চাপলেই পুরো page scan হয়ে clickable জায়গাগুলোতে নম্বর বসবে (🟡 button/link, 🔵 text field), নিচে সেই নম্বরের button — নম্বর চাপলেই ওই জায়গায় click, তারপর নিজে থেকে আবার scan। Field-এ tap করলে Type Text আসবে বড় Enter-সহ। একবারে 24টা, বেশি হলে More button
+- **🎯 Smart Scan (v2.4)** — phone-এর মতো touch navigation: button চাপলেই পুরো page scan হয়ে clickable জায়গাগুলোতে নম্বর বসবে (⚫ tap, ⚪ text field), নিচে সেই নম্বরের button — নম্বর চাপলেই ওই জায়গায় click, তারপর নিজে থেকে আবার scan। Field-এ tap করলে Type Text আসবে বড় Enter-সহ। একবারে 24টা, বেশি হলে More button
 
 - **📦 Package fix (v2.5)** — comtypes ইত্যাদি install না হলে agent নিজে ঠিকভাবে install করবে (progress + fail হলে আসল কারণ Telegram-এ), Settings-এ **Fix / Install Packages** button; Smart Scan/Click by Name-এ package না থাকলে install হয়ে নিজে থেকেই চলবে
 
