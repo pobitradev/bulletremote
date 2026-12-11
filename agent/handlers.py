@@ -651,6 +651,36 @@ def register(app, cfg):
                 await _scan_tap(bot, chat_id, context,
                                 int(data.split(":")[1]))
 
+            elif data == "scan_dpad":
+                # v3.2: D-pad inside Smart Scan - markers stay on
+                # the photo, only caption + buttons swap.
+                state = _cards.get(chat_id)
+                if state:
+                    state["scan"] = True
+                await _show(
+                    bot, chat_id,
+                    "🎮 <b>D-Pad navigation</b> — arrows move the "
+                    "selection on the PC, ⏎ OK opens it.\n"
+                    "After OK the screen re-scans by itself. "
+                    "⬅️ Back returns to the number buttons.",
+                    menus.scan_dpad_menu())
+
+            elif data.startswith("scan_key:"):
+                name = data.split(":", 1)[1]
+                await asyncio.to_thread(input_control.press_key, name)
+                tasks.log(f"Scan D-Pad key: {name}")
+                if name == "enter":
+                    await asyncio.sleep(1.5)
+                    await _show_scan(
+                        bot, chat_id, context, page=0,
+                        note="⏎ <b>OK pressed</b> — fresh scan 👇")
+
+            elif data == "scan_back":
+                await _show_scan(
+                    bot, chat_id, context,
+                    page=context.user_data.get("scan_page", 0),
+                    rescan=False)
+
             elif data == "scan_exit":
                 state = _cards.get(chat_id)
                 if state:
@@ -787,18 +817,20 @@ def register(app, cfg):
                     _post_action_refresh(bot, chat_id, delay=1)
 
                 try:
+                    # timeout=0: projects/bots run until stopped -
+                    # never auto-killed (v3.2 independence fix).
                     sid = await tasks.start_script(
                         proj["folder"], proj["entry"],
                         f"{proj['name']} ({proj['entry']})",
-                        int(cfg.get("script_timeout_seconds", 300)),
-                        _project_done)
+                        0, _project_done)
                     tasks.log(f"Python project run: {proj['name']} "
                               f"({proj['entry']}) #{sid}")
                     await _show(
                         bot, chat_id,
                         f"🐍 <b>{_esc(proj['name'])}</b> running "
                         f"(<code>{_esc(proj['entry'])}</code>, #{sid}).\n"
-                        "Menus and screen keep working. Stop it: "
+                        "It runs independently - other projects/bots "
+                        "keep running too. Stop it: "
                         "More → Scripts → Running Scripts.",
                         _main_markup())
                     _post_action_refresh(bot, chat_id, delay=2)

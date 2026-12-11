@@ -6,6 +6,12 @@ notifications (e.g. Chrome's "Restore pages?" bubble with its
 cross), other open windows and the taskbar. Elements are merged,
 deduped by rect+name, prioritized foreground + popups first.
 
+v3.2: SMART DENSITY - one marker per meaningful target. Explorer
+details view gave 123 markers (name+size+type+date per row, unreadable
+on phone). Now: header/metadata columns skipped, each file/folder row
+collapses to ONE marker on its name, tiny decorations and duplicate
+children dropped, total cap ~60, foreground first, taskbar minimal,
+desktop icons all marked when the desktop is actually visible.
 v3.1: EVERYTHING clickable gets a number - the desktop pass walks
 all UIA control types (folders/files/system icons Explorer exposes
 as DataItem/Custom/Text were missed before), caps raised, shell
@@ -32,7 +38,7 @@ HAS_UIA = uia.HAS_UIA
 
 PAGE_SIZE = 24          # legacy page size (kept for compatibility)
 TOP_SIZE = 10           # smart-priority buttons shown in front (v3.0)
-_MAX_TOTAL = 160        # across all windows (v3.1: mark everything)
+_MAX_TOTAL = 60         # across all windows (v3.2: readable)
 
 # Fallback names for unnamed-but-clickable elements (e.g. icon buttons).
 _TYPE_NAMES = {
@@ -49,11 +55,11 @@ _TYPE_NAMES = {
 _SHELL_CLASSES = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd",
                   "Progman", "WorkerW", "NotifyIconOverflowWindow"}
 # Per-window element caps so one huge window cannot flood the scan.
-_CAP_FOREGROUND = 96
-_CAP_POPUP = 48
-_CAP_OTHER = 32
-_CAP_SHELL = 64
-_CAP_DESKTOP = 120      # every desktop icon gets a number (v3.1)
+_CAP_FOREGROUND = 44
+_CAP_POPUP = 24
+_CAP_OTHER = 12
+_CAP_SHELL = 10         # taskbar: minimal (v3.2)
+_CAP_DESKTOP = 60       # every desktop icon gets a number
 _DESKTOP_CLASSES = {"Progman", "WorkerW"}
 
 # Last scan: [{name, name_raw, type, rect, center, is_field,
@@ -219,6 +225,102 @@ def _scan_window(session, win_el, priority, hwnd, title, cap,
     return items
 
 
+# --- v3.2: smart density (one marker per meaningful target) ---
+_METADATA_RES = [re.compile(pat, re.IGNORECASE) for pat in (
+    r"^\d+(\.\d+)?\s*(kb|mb|gb|tb|bytes?|b)$",          # size column
+    r"^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}.*$",              # date column
+    r"^\d{4}-\d{2}-\d{2}.*$",
+    r"^(file folder|folder|application|shortcut|system file)$",
+    r"^[\w .+()-]+ file$",                                # "JSON File" type col
+    r"^(name|size|type|date modified|date created|modified|"
+    r"attributes|owner|total size|free space)$",           # column headers
+    r"^\d+$",                                             # bare numbers
+)]
+
+
+def _is_metadata(item):
+    if item["type"] == "HeaderItem":
+        return True
+    name = (item.get("name_raw") or "").strip()
+    return bool(name) and any(r.match(name) for r in _METADATA_RES)
+
+
+def _thin(items):
+    """Collapse clutter to one marker per meaningful target (v3.2).
+
+    - metadata columns (size/type/date/header) dropped
+    - tiny decorations (<18x14) dropped, fields/buttons exempt-ish
+    - file/folder ROW = one marker: ListItem/DataItem cells sharing
+      a row band in the same window keep only the leftmost (the name)
+    - duplicate children: an element whose centre sits inside a
+      bigger kept element of the same window is dropped
+    Desktop icons are exempt from row/containment thinning.
+    """
+    kept = []
+    for it in items:
+        if it.get("desktop"):
+            kept.append(it)
+            continue
+        if _is_metadata(it):
+            continue
+        l, t, r, b = it["rect"]
+        if (r - l) < 18 or (b - t) < 14:
+            if it["type"] not in ("Button", "Edit", "CheckBox"):
+                continue
+            if (r - l) < 12 or (b - t) < 10:
+                continue
+        kept.append(it)
+    # Row collapse: sort row-cells left-to-right, keep first per band.
+    out, rows = [], []
+    for it in kept:
+        # Only wide row-cells collapse; narrow icon-view items in a
+        # grid row are distinct targets and must all stay marked.
+        if (it["type"] in ("ListItem", "DataItem")
+                and not it.get("desktop")
+                and it["rect"][2] - it["rect"][0] >= 150):
+            rows.append(it)
+        else:
+            out.append(it)
+    rows.sort(key=lambda it: (it["hwnd"], it["rect"][1], it["rect"][0]))
+    bands = []  # (hwnd, top, bottom)
+    for it in rows:
+        l, t, r, b = it["rect"]
+        dup = False
+        for hwnd, bt, bb in bands:
+            if hwnd != it["hwnd"]:
+                continue
+            overlap = min(b, bb) - max(t, bt)
+            if overlap > 0.6 * min(b - t, bb - bt):
+                dup = True
+                break
+        if not dup:
+            bands.append((it["hwnd"], t, b))
+            out.append(it)
+    # Containment: drop children inside a bigger kept element
+    # (e.g. cells inside a full-width row, label inside a button).
+    out.sort(key=lambda it: -((it["rect"][2] - it["rect"][0]) *
+                              (it["rect"][3] - it["rect"][1])))
+    final = []
+    for it in out:
+        if it.get("desktop") or it["is_field"]:
+            final.append(it)
+            continue
+        cx, cy = it["center"]
+        area = (it["rect"][2] - it["rect"][0]) * (it["rect"][3] - it["rect"][1])
+        inside = False
+        for big in final:
+            if big["hwnd"] != it["hwnd"] or big.get("desktop"):
+                continue
+            l, t, r, b = big["rect"]
+            big_area = (r - l) * (b - t)
+            if l <= cx <= r and t <= cy <= b and area < 0.5 * big_area:
+                inside = True
+                break
+        if not inside:
+            final.append(it)
+    return final
+
+
 def scan():
     """Full-screen scan. Returns (elements, summary, error).
 
@@ -253,6 +355,20 @@ def scan():
             ranked.sort(key=lambda r: order.get(r[0], 4))
             fg_title = next((t for p, _w, _h, t, _c, _d in ranked
                              if p == 0), "")
+            # v3.2: a foreground window covering most of the screen
+            # hides the desktop + other windows - marking them only
+            # adds unreadable clutter behind the window. Taskbar
+            # (shell, not desktop) stays, minimal.
+            fg_big = False
+            for win_el in [r[1] for r in ranked if r[0] == 0]:
+                wd = uia.window_data(win_el)
+                if wd:
+                    l, t, r, b = wd["rect"]
+                    fg_big = ((r - l) * (b - t) >
+                              0.65 * screen_w * screen_h)
+            if fg_big:
+                ranked = [r for r in ranked
+                          if r[0] in (0, 1) or (r[0] == 3 and not r[5])]
             for priority, win_el, hwnd, title, cap, is_desk in ranked:
                 found = _scan_window(session, win_el, priority, hwnd,
                                      title, cap, screen_w, screen_h,
@@ -260,6 +376,7 @@ def scan():
                 if found:
                     scanned += 1
                     items.extend(found)
+        items = _thin(items)
         # Foreground + popups first; reading order inside each group.
         items.sort(key=lambda it: (it["priority"],
                                    it["rect"][1] // 28, it["rect"][0]))

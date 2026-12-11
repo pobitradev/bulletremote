@@ -502,8 +502,27 @@ def scan_menu(items, page=0, pages=1):
         nav.append(B("Next / More ➡️",
                      callback_data=f"scan_page:{page + 1}"))
     rows.append(nav)
+    rows.append([B("🎮 D-Pad navigation", callback_data="scan_dpad")])
     rows.append([B("✖️ Exit Smart Scan", callback_data="scan_exit")])
     return InlineKeyboardMarkup(rows)
+
+
+def scan_dpad_menu():
+    """D-pad INSIDE Smart Scan (v3.2): keyboard navigation when
+    numbers are hard to read. Back returns to the scan buttons."""
+    E = B("·", callback_data="noop")
+    return InlineKeyboardMarkup([
+        [E, B("⬆️ Up", callback_data="scan_key:up"), E],
+        [B("⬅️ Left", callback_data="scan_key:left"),
+         B("⏎ OK", callback_data="scan_key:enter"),
+         B("➡️ Right", callback_data="scan_key:right")],
+        [E, B("⬇️ Down", callback_data="scan_key:down"), E],
+        [B("Esc", callback_data="scan_key:esc"),
+         B("Tab", callback_data="scan_key:tab"),
+         B("⌫ Backspace", callback_data="scan_key:backspace")],
+        [B("🔄 Re-scan screen", callback_data="smart_scan")],
+        [B("⬅️ Back to Smart Scan", callback_data="scan_back")],
+    ])
 
 
 def scan_fail_menu():

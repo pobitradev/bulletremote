@@ -115,13 +115,14 @@ def _badge_font(size):
 
 
 def capture_scan_frame(markers, max_width=1600, quality=88):
-    """Full-screen JPEG with numbered Smart Scan markers (v3.1).
+    """Full-screen JPEG with numbered Smart Scan markers (v3.2).
 
     markers: [(number, rect, is_field), ...] in real screen
     coordinates, rect = (left, top, right, bottom). Legacy
     (number, center_x, center_y, is_field) is also accepted.
 
-    Markers are SMALL and SEMI-TRANSPARENT, offset to the element's
+    Markers are BIGGER/readable (v3.2, ~40px tall on sent image,
+    fewer of them now) yet SEMI-TRANSPARENT, offset to the element's
     top-left corner with a little arrow pointing at it, so the icon
     and its name stay clearly visible underneath. Yellow = tap
     target, blue = text field. Number stays bold/readable on phone.
@@ -134,9 +135,11 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
                          Image.LANCZOS)
     overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(overlay)
-    # Small badge: ~26px across on the sent image (was ~50px solid).
-    r = max(11, int(13 * scale) + 4)
-    font = _badge_font(int(r * 1.25))
+    # Readable badge: ~40px tall on the sent image (v3.2; density
+    # thinning means far fewer markers, so each can be bigger).
+    r = max(16, int(19 * scale) + 5)
+    font = _badge_font(int(r * 1.3))
+    placed = []  # badge rects already drawn (v3.2 collision avoidance)
     for marker in markers:
         if len(marker) == 3:
             number, rect, is_field = marker
@@ -150,7 +153,7 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
         ax, ay = int(left * scale), int(top * scale)
         x = max(r + 1, min(img.width - r - 1, ax - r // 2))
         y = max(r + 1, min(img.height - r - 1, ay - r // 2))
-        fill = (30, 120, 255, 185) if is_field else (255, 210, 0, 185)
+        fill = (30, 120, 255, 205) if is_field else (255, 210, 0, 205)
         # Arrow from badge edge toward the element corner/centre.
         tx = max(0, min(img.width - 1,
                         int((left + min(right - left, 36)) * scale)))
@@ -166,6 +169,19 @@ def capture_scan_frame(markers, max_width=1600, quality=88):
         # Pill badge: widens for 2-3 digit numbers, height stays small.
         hw = max(r, int(tw / 2) + 6)
         x = max(hw + 1, min(img.width - hw - 1, x))
+        # Dense rows (Explorer list): badges must not cover each
+        # other. Staircase left, then right/down, until free.
+        for dx, dy in ((0, 0), (-2 * hw - 6, 0), (-4 * hw - 12, 0),
+                       (2 * hw + 6, 0), (0, 2 * r + 4),
+                       (-2 * hw - 6, 2 * r + 4), (0, -2 * r - 4)):
+            nx = max(hw + 1, min(img.width - hw - 1, x + dx))
+            ny = max(r + 1, min(img.height - r - 1, y + dy))
+            if not any(abs(nx - px) < hw + pw + 2 and
+                       abs(ny - py) < 2 * r + 2
+                       for px, py, pw in placed):
+                x, y = nx, ny
+                break
+        placed.append((x, y, hw))
         d.rounded_rectangle([x - hw, y - r, x + hw, y + r],
                             radius=r, fill=fill,
                             outline=(220, 0, 0, 220), width=2)
