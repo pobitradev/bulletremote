@@ -1,4 +1,5 @@
-# BulletRemote v3.5 — Telegram দিয়ে PC Control
+# BulletRemote v3.6 — Telegram দিয়ে PC Control
+- **🆕 Update awareness (v3.6)** — নতুন version এলে নিজে থেকেই সামনে আসবে: main card-এর caption-এ **"🆕 New update arrived — vX.Y"** আর সবার প্রথমে **Update button**। যেকোনো button click-এ (সর্বোচ্চ ২ মিনিটে একবার, background-এ) আর প্রতি ৩০ মিনিটে নিজে check করে; আলাদা spam message আসবে না, update না করা পর্যন্ত banner থাকবে
 - **🔴 Variable Refresh Live (v3.5)** — screen still থাকলে refresh প্রায় zero (শুধু ~১০ সেকেন্ডে একটা heartbeat; Settings-এ 8/10/15s), click/cursor move/window open হলেই **সঙ্গে সঙ্গে** screenshot, নড়তে থাকলে continuous live কিন্তু সর্বোচ্চ ২.৫ সেকেন্ডে একবার edit (movie চললেও Telegram API block খাবে না)। নিচের clock-এর second আর network speed meter ignore করা হয় — ওগুলোর জন্য আর প্রতি ২ সেকেন্ডে screenshot আসবে না
 - **⚡ Shortcuts (v3.5)** — page আকারে ১০টা করে, সবচেয়ে বেশি ব্যবহারের আগে: Ctrl+V, Ctrl+C, Ctrl+Z, Win+V (clipboard), Ctrl+X/A/S, Alt+Tab, Win+D, Esc; Next page-এ Enter, Tab, Ctrl+F/T/W, Win+E/L, Alt+F4, Ctrl+Shift+Esc, PrtSc
 - **🧭 Menu সাজানো (v3.5)** — প্রথমে Smart Scan (নম্বর দিয়ে navigate), তারপর Type Text, তারপর Shortcuts/Mouse/D-Pad; System/hardware/network info More-এর ভেতরে। Mouse glide আরও smooth

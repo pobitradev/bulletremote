@@ -13,15 +13,22 @@ def _back():
     return [B("⬅️ Back", callback_data="menu")]
 
 
-def main_card(live_on=True):
+def main_card(live_on=True, update_version=None):
     """Main card arranged by Pobitra's real use (v3.5):
     1st = live screen + number navigation (Smart Scan),
     2nd = typing, then shortcuts/mouse; optional info (system,
-    hardware, network) lives behind More."""
+    hardware, network) lives behind More.
+
+    v3.6 update awareness: when a newer version is known, the
+    Update button sits FIRST, above everything, until updated."""
     live_btn = (B("🔴 Live: ON — tap to stop", callback_data="live_toggle")
                 if live_on else
                 B("⚪ Live: OFF — tap to start", callback_data="live_toggle"))
-    return InlineKeyboardMarkup([
+    rows = []
+    if update_version:
+        rows.append([B(f"🆕 Update to v{update_version}",
+                       callback_data="update")])
+    rows += [
         [B("🎯 Smart Scan — tap by number", callback_data="smart_scan")],
         [live_btn,
          B("📸 SS Screenshot", callback_data="ss")],
@@ -37,7 +44,8 @@ def main_card(live_on=True):
          B("🔍 Zoom", callback_data="zoom_menu"),
          B("🧭 Navigate", callback_data="navigate")],
         [B("➕ More", callback_data="more")],
-    ])
+    ]
+    return InlineKeyboardMarkup(rows)
 
 
 # v3.5: shortcut buttons, 10 per page, most-used first.

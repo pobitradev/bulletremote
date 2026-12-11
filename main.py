@@ -1,4 +1,4 @@
-"""BulletRemote v3.3 - Telegram-controlled Windows PC remote agent.
+"""BulletRemote v3.6 - Telegram-controlled Windows PC remote agent.
 
 First run: console setup wizard (bot token + your Telegram user ID).
 After setup: runs quietly in background (use run-hidden.vbs / Startup).
@@ -91,6 +91,7 @@ async def _post_init(app):
         except Exception as e:
             tasks.log(f"Could not send update notice: {e}")
         handlers.start_dep_check(app.bot, notice["chat_id"])
+        handlers.start_update_watch(app.bot, notice["chat_id"])
     else:
         # Normal startup: tell the owner the background agent is alive,
         # so there is no guessing whether it is running.
@@ -106,6 +107,7 @@ async def _post_init(app):
             except Exception as e:
                 tasks.log(f"Could not send startup message: {e}")
             handlers.start_dep_check(app.bot, chat_id)
+            handlers.start_update_watch(app.bot, chat_id)
 
 
 def main():

@@ -30,6 +30,16 @@ from .config import save_config
 _cards = {}
 _cfg = None  # set by register(); used by send_live_card() from main.py
 
+# v3.6 update awareness: newest version seen on GitHub (None = up to
+# date / unknown). Checked in the background on any button click
+# (throttled) and automatically every 30 min. When set, the main
+# card shows a banner + Update button FIRST until he updates.
+# No extra messages are ever sent for this - banner only, no spam.
+_update_state = {"available": None, "last_check": 0.0,
+                 "checking": False, "watch_task": None}
+_UPDATE_CLICK_THROTTLE = 120   # click-triggered check: max 1 / 2 min
+_UPDATE_PERIODIC = 1800        # automatic check: every 30 min
+
 
 def _authorized(cfg, user_id):
     return user_id == cfg.get("allowed_user_id")
@@ -87,8 +97,23 @@ def _live_on():
     return bool((_cfg or {}).get("live_on", True))
 
 
+def _update_available():
+    """Newer version string if one is known, else None."""
+    version = _update_state.get("available")
+    if version and updater.is_newer(version, updater.current_version()):
+        return version
+    return None
+
+
+def _update_banner():
+    version = _update_available()
+    if not version:
+        return ""
+    return f"🆕 <b>New update arrived — v{_esc(version)}</b>\n"
+
+
 def _main_markup():
-    return menus.main_card(_live_on())
+    return menus.main_card(_live_on(), _update_available())
 
 
 def _settings_markup():
@@ -113,12 +138,13 @@ def _main_caption(cfg):
             front += f" — {_esc(title)}"
     zoom = _zoom(cfg)
     zoom_note = "" if zoom == "full" else f" · 🔍 Zoom: {zoom}"
+    banner = _update_banner()
     if _live_on():
-        return (f"🔴 <b>LIVE</b> · BulletRemote v{updater.current_version()} · "
+        return (banner + f"🔴 <b>LIVE</b> · BulletRemote v{updater.current_version()} · "
                 f"{datetime.now():%I:%M %p}{front}\n"
                 f"Smart refresh: instant on movement, still = "
                 f"every {_interval(cfg)}s{zoom_note}. Control below 👇")
-    return (f"📸 <b>SCREENSHOT mode</b> · BulletRemote "
+    return (banner + f"📸 <b>SCREENSHOT mode</b> · BulletRemote "
             f"v{updater.current_version()} · "
             f"{datetime.now():%I:%M %p}{front}\n"
             f"Live is OFF{zoom_note}. Tap 📸 SS for a fresh screen; "
@@ -300,6 +326,9 @@ async def send_live_card(bot, chat_id, caption=None):
     """Send a fresh live card and start its refresh loop (if Live ON)."""
     _stop_card(chat_id)
     caption = caption or _main_caption(_cfg)
+    banner = _update_banner()
+    if banner and not caption.startswith("🆕"):
+        caption = banner + caption
     if not _live_on():
         caption = caption.replace(
             "Live screen on top",
@@ -323,11 +352,18 @@ async def send_live_card(bot, chat_id, caption=None):
                        "last_edit_at": time.monotonic(),
                        "last_change_at": time.monotonic(),
                        "markup": markup, "live": _live_on(),
-                       "main_view": caption.startswith(("🔴", "📸")),
+                       "main_view": _is_main_caption(caption),
                        "cleanup_task": asyncio.create_task(
                            _cleanup_loop(bot, chat_id))}
     _ensure_loop(bot, chat_id)
     return msg
+
+
+def _is_main_caption(caption):
+    """Main-card caption? (v3.6: an update banner may precede it.)"""
+    return ("🔴 <b>LIVE</b>" in caption
+            or "📸 <b>SCREENSHOT" in caption
+            or caption.startswith(("🔴", "📸", "🆕")))
 
 
 async def _show(bot, chat_id, caption, markup):
@@ -337,8 +373,7 @@ async def _show(bot, chat_id, caption, markup):
         return await send_live_card(bot, chat_id, caption)
     state["caption"] = caption[:1024]
     state["markup"] = markup
-    state["main_view"] = caption.startswith(("🔴 <b>LIVE</b>",
-                                              "📸 <b>SCREENSHOT"))
+    state["main_view"] = _is_main_caption(caption)
     try:
         await bot.edit_message_caption(
             chat_id=chat_id, message_id=state["message_id"],
@@ -491,6 +526,70 @@ def start_dep_check(bot, chat_id):
         except Exception as e:
             tasks.log(f"Dep auto-install error: {e}")
     asyncio.create_task(_run())
+
+
+async def _refresh_card_for_update(bot, chat_id):
+    """Show/hide the update banner on the card, in place.
+
+    Only when the card is on the main view - never yank Pobitra
+    out of a submenu or Smart Scan; the banner is waiting on the
+    main card when he goes back. One caption edit, no new message.
+    """
+    state = _cards.get(chat_id)
+    if not state or state.get("scan") or not state.get("main_view"):
+        return
+    await _show(bot, chat_id, _main_caption(_cfg), _main_markup())
+
+
+async def _check_update_bg(bot, chat_id):
+    """One background GitHub VERSION check (never blocks a tap)."""
+    _update_state["checking"] = True
+    _update_state["last_check"] = time.monotonic()
+    try:
+        remote = await asyncio.to_thread(
+            updater.check_remote_version, 10)
+    except Exception as e:
+        # Offline / GitHub hiccup: keep the previous state, stay quiet.
+        tasks.log(f"Update awareness check failed (ignored): {e}")
+        return
+    finally:
+        _update_state["checking"] = False
+    local = updater.current_version()
+    available = remote if updater.is_newer(remote, local) else None
+    if available == _update_state.get("available"):
+        return  # nothing changed - no edit, no spam
+    _update_state["available"] = available
+    if available:
+        tasks.log(f"Update awareness: v{available} available "
+                   f"(running v{local}) - banner on main card")
+    await _refresh_card_for_update(bot, chat_id)
+
+
+def _maybe_check_update(bot, chat_id, force=False):
+    """Fire-and-forget update check, throttled to 1 per 2 min
+    for click-triggered checks (periodic passes force=True)."""
+    if _update_state.get("checking"):
+        return
+    if not force and (time.monotonic() - _update_state["last_check"]
+                      < _UPDATE_CLICK_THROTTLE):
+        return
+    asyncio.create_task(_check_update_bg(bot, chat_id))
+
+
+def start_update_watch(bot, chat_id):
+    """Automatic check every 30 min (plus one shortly after start),
+    so the banner appears even if no button is tapped. Idempotent."""
+    task = _update_state.get("watch_task")
+    if task and not task.done():
+        return
+
+    async def _watch():
+        await asyncio.sleep(60)  # let startup settle first
+        while True:
+            _maybe_check_update(bot, chat_id, force=True)
+            await asyncio.sleep(_UPDATE_PERIODIC)
+
+    _update_state["watch_task"] = asyncio.create_task(_watch())
 
 
 def register(app, cfg):
@@ -649,6 +748,13 @@ def register(app, cfg):
         chat = q.message.chat
         chat_id = chat.id
         bot = context.bot
+
+        # v3.6 update awareness: any button tap may trigger a
+        # background VERSION check (throttled, non-blocking), and
+        # makes sure the 30-min watcher is running.
+        start_update_watch(bot, chat_id)
+        if data not in ("update", "update_confirm"):
+            _maybe_check_update(bot, chat_id)
 
         # If the tapped message is a photo and we have no card state
         # (e.g. after agent restart), adopt it as the live card.
@@ -1748,6 +1854,9 @@ def register(app, cfg):
                 chat_id=chat_id, message_id=msg.message_id)
             return
         local = updater.current_version()
+        _update_state["available"] = (
+            remote if updater.is_newer(remote, local) else None)
+        _update_state["last_check"] = time.monotonic()
         if not updater.is_newer(remote, local):
             await bot.edit_message_text(
                 f"✅ You are already on the latest version: <b>v{local}</b>",
@@ -1813,6 +1922,7 @@ def register(app, cfg):
             return
         tasks.log(f"Update done: v{result['old_version']} -> "
                   f"v{result['new_version']} (backup: {result['backup']})")
+        _update_state["available"] = None
         updater.write_update_notice(chat_id, result["old_version"],
                                     result["new_version"])
         note = ""
